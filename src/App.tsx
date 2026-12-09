@@ -1188,10 +1188,14 @@ export default function App() {
       {/* Modals */}
       <LoginModal
         open={loginOpen}
-        onClose={() => setLoginOpen(false)}
+        onClose={() => {
+          setLoginOpen(false);
+          setCloudSyncError(null);
+        }}
         onSubmitPassword={handleVerifyTeacherPassword}
         onLoginWithGoogle={handleLoginWithGoogle}
         cloudSyncing={cloudSyncing}
+        cloudSyncError={cloudSyncError}
       />
 
       <TaskViewModal

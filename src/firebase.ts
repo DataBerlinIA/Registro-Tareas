@@ -3,7 +3,7 @@ import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 
 const firebaseConfig = {
-  apiKey: 'AIzaSyCBuVHisbi_AK_pCy0Fl02sYNR1qEcwaZU',
+  apiKey: 'AIzaSyCBuVHisbi_AK_pCy0FlO2sYNR1qEcwaZU',
   authDomain: 'project-d5abc9e6-b949-45f2-907.firebaseapp.com',
   projectId: 'project-d5abc9e6-b949-45f2-907',
   storageBucket: 'project-d5abc9e6-b949-45f2-907.firebasestorage.app',

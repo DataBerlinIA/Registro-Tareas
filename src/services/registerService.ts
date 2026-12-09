@@ -174,10 +174,24 @@ export function formatCloudErrorMessage(error: unknown): string {
     return 'Se cerró la ventana de Google antes de completar el inicio de sesión.';
   }
   if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
-    return 'Este dominio aún no está autorizado en Firebase Authentication.';
+    return 'Este dominio aún no está autorizado en Firebase Authentication (Dominios autorizados).';
   }
   if (code === 'auth/operation-not-allowed' || msg.includes('operation-not-allowed')) {
-    return 'El inicio de sesión con Google no está habilitado en Firebase.';
+    return 'El inicio de sesión con Google no está habilitado en Firebase Authentication.';
+  }
+  if (code === 'auth/configuration-not-found' || msg.includes('configuration-not-found')) {
+    return 'Falta activar Authentication (y el proveedor Google) en Firebase Console.';
+  }
+  if (
+    code === 'auth/invalid-api-key' ||
+    code.startsWith('auth/api-key-not-valid') ||
+    msg.includes('api-key-not-valid') ||
+    msg.includes('API_KEY_INVALID')
+  ) {
+    return 'La apiKey de Firebase no es válida para Authentication. Verifica la clave en Firebase Console.';
+  }
+  if (code === 'auth/internal-error' || msg.includes('auth/internal-error')) {
+    return 'Error al abrir Google Auth. Verifica en Firebase Console que Google y este dominio estén autorizados.';
   }
   if (code === 'auth/network-request-failed' || msg.includes('network-request-failed')) {
     return 'Sin conexión a internet para conectar con Google.';
@@ -188,12 +202,14 @@ export function formatCloudErrorMessage(error: unknown): string {
     msg.includes('PERMISSION_DENIED') ||
     msg.includes('Missing or insufficient permissions')
   ) {
-    return 'Permiso denegado en la nube. Verifica que iniciaste sesión con tu cuenta de maestro autorizada.';
+    return 'Permiso denegado en Firestore. Verifica las reglas de seguridad y tu cuenta de maestro.';
   }
   if (msg.includes('Quota exceeded')) {
     return 'Se alcanzó el límite diario gratuito de la base de datos.';
   }
-  return 'No se pudo sincronizar con la nube. Los cambios quedaron guardados localmente.';
+  return code
+    ? `No se pudo sincronizar con la nube (${code}). Los cambios quedaron guardados localmente.`
+    : 'No se pudo sincronizar con la nube. Los cambios quedaron guardados localmente.';
 }
 
 export async function checkCurrentUserIsAdmin(): Promise<boolean> {

@@ -80,6 +80,7 @@ interface LoginModalProps {
   onSubmitPassword: (password: string) => Promise<boolean>;
   onLoginWithGoogle: () => Promise<boolean>;
   cloudSyncing: boolean;
+  cloudSyncError: string | null;
 }
 
 export function LoginModal({
@@ -88,6 +89,7 @@ export function LoginModal({
   onSubmitPassword,
   onLoginWithGoogle,
   cloudSyncing,
+  cloudSyncError,
 }: LoginModalProps) {
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -114,11 +116,10 @@ export function LoginModal({
 
   const handleGoogleClick = async () => {
     setError(null);
-    const ok = await onLoginWithGoogle();
-    if (!ok) {
-      setError('No se pudo iniciar sesión con Google como maestro.');
-    }
+    await onLoginWithGoogle();
   };
+
+  const displayError = error || cloudSyncError;
 
   return (
     <ModalShell
@@ -169,9 +170,9 @@ export function LoginModal({
             </div>
           </div>
 
-          {error && (
+          {displayError && (
             <p className="text-xs font-semibold text-[#b91c1c] bg-[#fee2e2] px-3 py-2 rounded-lg">
-              {error}
+              {displayError}
             </p>
           )}
 
