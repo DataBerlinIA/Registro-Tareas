@@ -107,6 +107,9 @@ export default function App() {
   const pendingGradeOpsRef = useRef<Map<string, { taskId: string; studentId: number; value: number | null }>>(
     new Map()
   );
+  const inFlightGradeOpsRef = useRef<Map<string, { taskId: string; studentId: number; value: number | null }>>(
+    new Map()
+  );
   const creatingTasksRef = useRef<Map<string, Promise<void>>>(new Map());
   const userPickedTrimesterRef = useRef<boolean>(false);
   const cloudInitializedRef = useRef<boolean>(false);
@@ -173,16 +176,20 @@ export default function App() {
   // Listen to Firebase Auth state
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, async (user) => {
-      if (user) {
-        setCloudUserEmail(user.email);
-        const authorized = await checkCurrentUserIsAdmin();
-        setCloudAuthorized(authorized);
-        if (authorized) {
-          const remoteHash = await readCloudPinHash();
-          if (remoteHash) setLocalPinHash(remoteHash);
+      try {
+        if (user) {
+          setCloudUserEmail(user.email);
+          const authorized = await checkCurrentUserIsAdmin();
+          setCloudAuthorized(authorized);
+          if (authorized) {
+            const remoteHash = await readCloudPinHash();
+            if (remoteHash) setLocalPinHash(remoteHash);
+          }
+        } else {
+          setCloudUserEmail(null);
+          setCloudAuthorized(false);
         }
-      } else {
-        setCloudUserEmail(null);
+      } catch {
         setCloudAuthorized(false);
       }
     });
@@ -192,13 +199,20 @@ export default function App() {
   // Real-time Firestore subscriptions (public classroom view for parents & live sync for teacher)
   useEffect(() => {
     const applyRemoteTasksWithPending = (remoteTasks: TaskItem[]) => {
-      const pendingOps = Array.from(pendingGradeOpsRef.current.values());
-      if (pendingOps.length === 0) {
+      const mergedOps = new Map<string, { taskId: string; studentId: number; value: number | null }>();
+      for (const [k, op] of inFlightGradeOpsRef.current.entries()) {
+        mergedOps.set(k, op);
+      }
+      for (const [k, op] of pendingGradeOpsRef.current.entries()) {
+        mergedOps.set(k, op);
+      }
+      const activeOps = Array.from(mergedOps.values());
+      if (activeOps.length === 0) {
         setTasks(remoteTasks);
         return;
       }
       const merged = remoteTasks.map((t) => {
-        const matching = pendingOps.filter((op) => op.taskId === t.id);
+        const matching = activeOps.filter((op) => op.taskId === t.id);
         if (matching.length === 0) return t;
         const nextGrades = { ...t.grades };
         for (const op of matching) {
@@ -272,7 +286,7 @@ export default function App() {
 
   // Flush pending debounced grade writes to Firestore
   const flushPendingGradeWrites = useCallback(async () => {
-    const ops = Array.from(pendingGradeOpsRef.current.values());
+    const ops = Array.from(pendingGradeOpsRef.current.entries());
     pendingGradeTimersRef.current.forEach((timer) => window.clearTimeout(timer));
     pendingGradeTimersRef.current.clear();
     pendingGradeOpsRef.current.clear();
@@ -282,10 +296,18 @@ export default function App() {
     if (!ready) return;
 
     await Promise.all(
-      ops.map(async (op) => {
-        const creating = creatingTasksRef.current.get(op.taskId);
-        if (creating) await creating;
-        await saveCellGradeToCloud(op.taskId, op.studentId, op.value);
+      ops.map(async ([opKey, op]) => {
+        inFlightGradeOpsRef.current.set(opKey, op);
+        try {
+          const creating = creatingTasksRef.current.get(op.taskId);
+          if (creating) await creating;
+          const fallbackTask = latestStateRef.current.tasks.find((t) => t.id === op.taskId);
+          await saveCellGradeToCloud(op.taskId, op.studentId, op.value, fallbackTask);
+        } finally {
+          if (inFlightGradeOpsRef.current.get(opKey) === op) {
+            inFlightGradeOpsRef.current.delete(opKey);
+          }
+        }
       })
     );
   }, [ensureCloudReadyForWrite]);
@@ -400,7 +422,11 @@ export default function App() {
   }, [connectGoogleForCloud]);
 
   const handleDisconnectCloud = useCallback(async () => {
-    await signOut(auth);
+    try {
+      await signOut(auth);
+    } catch {
+      // Clear local session state even if network signOut fails
+    }
     setCloudUserEmail(null);
     setCloudAuthorized(false);
     setCloudSyncError(null);
@@ -491,15 +517,21 @@ export default function App() {
         pendingGradeOpsRef.current.delete(opKey);
         pendingGradeTimersRef.current.delete(opKey);
         if (!op) return;
+        inFlightGradeOpsRef.current.set(opKey, op);
         try {
           if (await ensureCloudReadyForWrite()) {
             const creating = creatingTasksRef.current.get(op.taskId);
             if (creating) await creating;
-            await saveCellGradeToCloud(op.taskId, op.studentId, op.value);
+            const fallbackTask = latestStateRef.current.tasks.find((t) => t.id === op.taskId);
+            await saveCellGradeToCloud(op.taskId, op.studentId, op.value, fallbackTask);
             setLastSavedTime(formatTimeHMS());
           }
         } catch {
           showToast('Guardado localmente (revisa conexión a la nube).');
+        } finally {
+          if (inFlightGradeOpsRef.current.get(opKey) === op) {
+            inFlightGradeOpsRef.current.delete(opKey);
+          }
         }
       }, 650);
       pendingGradeTimersRef.current.set(opKey, timer);
@@ -513,10 +545,12 @@ export default function App() {
     }
     setCloudSyncing(true);
     try {
-      await flushPendingGradeWrites();
       const authorized = await checkCurrentUserIsAdmin();
       setCloudAuthorized(authorized);
       if (authorized) {
+        // Cancel individual debounced cell timers because syncFullStateToCloud writes the complete latest state atomically
+        cancelPendingGradeWrites();
+        await Promise.allSettled(Array.from(creatingTasksRef.current.values()));
         const { settings: s, students: st, tasks: tk } = latestStateRef.current;
         await syncFullStateToCloud(s, st, tk);
         setCloudInitialized(true);
@@ -536,7 +570,7 @@ export default function App() {
     } finally {
       setCloudSyncing(false);
     }
-  }, [flushPendingGradeWrites, showToast]);
+  }, [cancelPendingGradeWrites, showToast]);
 
   const handleSaveTaskModal = useCallback(
     async (payload: {
@@ -589,14 +623,16 @@ export default function App() {
         showToast(`Columna T${newTask.number} agregada (vacía).`);
         window.setTimeout(scrollToLatestTask, 80);
 
-        try {
+        const createPromise = (async () => {
           if (await ensureCloudReadyForWrite()) {
-            const createPromise = createTaskInCloud(newTask).finally(() => {
-              creatingTasksRef.current.delete(newTask.id);
-            });
-            creatingTasksRef.current.set(newTask.id, createPromise);
-            await createPromise;
+            await createTaskInCloud(newTask);
           }
+        })().finally(() => {
+          creatingTasksRef.current.delete(newTask.id);
+        });
+        creatingTasksRef.current.set(newTask.id, createPromise);
+        try {
+          await createPromise;
         } catch {
           showToast('Columna agregada localmente (revisa conexión a la nube).');
         }
@@ -937,7 +973,7 @@ export default function App() {
             type="button"
             onClick={() => {
               if (isAdmin) {
-                void flushPendingGradeWrites();
+                void flushPendingGradeWrites().catch(() => {});
                 setIsAdmin(false);
                 showToast('Vista de padres activada.');
               } else {

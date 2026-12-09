@@ -1,6 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { initializeFirestore } from 'firebase/firestore';
 
 const firebaseConfig = {
   apiKey: 'AIzaSyCBuVHisbi_AK_pCy0FlO2sYNR1qEcwaZU',
@@ -13,7 +13,9 @@ const firebaseConfig = {
 };
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app);
+export const db = initializeFirestore(app, {
+  experimentalAutoDetectLongPolling: true,
+});
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -31,6 +33,7 @@ export enum OperationType {
 
 export interface FirestoreErrorInfo {
   error: string;
+  code?: string;
   operationType: OperationType;
   path: string | null;
   authInfo: {
@@ -51,8 +54,13 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const errObj = error as { code?: string; message?: string } | null;
+  const origCode = typeof errObj?.code === 'string' ? errObj.code : undefined;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
+    code: origCode,
+    operationType,
+    path,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -65,21 +73,11 @@ export function handleFirestoreError(
           email: provider.email,
         })) || [],
     },
-    operationType,
-    path,
   };
-  console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
-}
-
-async function testConnection(): Promise<void> {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
-    }
+  console.warn('Firestore notice:', errInfo);
+  const wrapped = new Error(JSON.stringify(errInfo)) as Error & { code?: string };
+  if (origCode) {
+    wrapped.code = origCode;
   }
+  throw wrapped;
 }
-
-void testConnection();

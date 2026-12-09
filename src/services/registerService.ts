@@ -204,7 +204,15 @@ export function formatCloudErrorMessage(error: unknown): string {
   ) {
     return 'Permiso denegado en Firestore. Verifica las reglas de seguridad y tu cuenta de maestro.';
   }
-  if (msg.includes('Quota exceeded')) {
+  if (
+    code === 'unavailable' ||
+    code === 'deadline-exceeded' ||
+    msg.includes('client is offline') ||
+    msg.includes('Could not reach Cloud Firestore')
+  ) {
+    return 'Conexión lenta o sin internet con la nube. Los cambios quedaron guardados localmente.';
+  }
+  if (code === 'resource-exhausted' || msg.includes('Quota exceeded')) {
     return 'Se alcanzó el límite diario gratuito de la base de datos.';
   }
   return code
@@ -408,7 +416,8 @@ export async function saveCloudPinHash(pinHash: string): Promise<void> {
 export async function saveCellGradeToCloud(
   taskId: string,
   studentId: number,
-  grade: number | null
+  grade: number | null,
+  fallbackTask?: TaskItem
 ): Promise<void> {
   const isAdmin = await checkCurrentUserIsAdmin();
   if (!isAdmin) return;
@@ -420,6 +429,26 @@ export async function saveCellGradeToCloud(
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    if (code === 'not-found' && fallbackTask) {
+      try {
+        const nextGrades = { ...fallbackTask.grades };
+        if (grade === null) {
+          delete nextGrades[String(studentId)];
+        } else {
+          nextGrades[String(studentId)] = grade;
+        }
+        const payload = sanitizeTaskPayload({ ...fallbackTask, grades: nextGrades });
+        await setDoc(taskRef, {
+          ...payload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      } catch (createErr) {
+        handleFirestoreError(createErr, OperationType.CREATE, `tasks/${safeTaskId}`);
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, `tasks/${safeTaskId}`);
   }
 }
@@ -445,8 +474,9 @@ export async function updateTaskMetadataInCloud(task: TaskItem): Promise<void> {
   if (!isAdmin) return;
   const safeId = sanitizeId(task.id, 'task');
   const payload = sanitizeTaskPayload(task);
+  const taskRef = doc(db, 'tasks', safeId);
   try {
-    await updateDoc(doc(db, 'tasks', safeId), {
+    await updateDoc(taskRef, {
       number: payload.number,
       trimester: payload.trimester,
       date: payload.date,
@@ -456,6 +486,19 @@ export async function updateTaskMetadataInCloud(task: TaskItem): Promise<void> {
       updatedAt: serverTimestamp(),
     });
   } catch (error) {
+    const code = (error as { code?: string } | null)?.code;
+    if (code === 'not-found') {
+      try {
+        await setDoc(taskRef, {
+          ...payload,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        return;
+      } catch (createErr) {
+        handleFirestoreError(createErr, OperationType.CREATE, `tasks/${safeId}`);
+      }
+    }
     handleFirestoreError(error, OperationType.UPDATE, `tasks/${safeId}`);
   }
 }

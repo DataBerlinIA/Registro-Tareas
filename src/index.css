@@ -33,7 +33,7 @@
 
 @media (min-width: 640px) {
   .excel-row-compact {
-    height: clamp(15px, calc((100dvh - 158px) / var(--row-count, 35)), 25px);
+    height: clamp(15px, calc((100dvh - 186px) / var(--row-count, 35)), 25px);
   }
 }
 
