@@ -439,6 +439,8 @@ interface SettingsModalProps {
   nextStudentNumber: number;
   cloudUserEmail: string | null;
   cloudAuthorized: boolean;
+  cloudSyncing: boolean;
+  cloudSyncError: string | null;
   onClose: () => void;
   onSaveSettings: (
     updates: Pick<PublicSettings, 'groupName' | 'cycleName' | 'maxPoints' | 'gradingMode'>,
@@ -461,6 +463,8 @@ export function SettingsModal({
   nextStudentNumber,
   cloudUserEmail,
   cloudAuthorized,
+  cloudSyncing,
+  cloudSyncError,
   onClose,
   onSaveSettings,
   onAddStudent,
@@ -890,17 +894,40 @@ export function SettingsModal({
         <p className="text-xs text-slate-600 mb-3 leading-relaxed">
           {cloudAuthorized && cloudUserEmail
             ? `Sesión activa como ${cloudUserEmail}. Todos los cambios se sincronizan al instante con los celulares de los padres.`
-            : 'Inicia sesión con tu cuenta de Google de maestro para publicar tus cambios en la base de datos compartida en tiempo real.'}
+            : cloudUserEmail
+              ? `Sesión iniciada con ${cloudUserEmail}, pero esa cuenta no tiene permisos de administrador. Cambia a tu cuenta de Google de maestro para sincronizar.`
+              : 'Inicia sesión con tu cuenta de Google de maestro para publicar tus cambios en la base de datos compartida en tiempo real.'}
         </p>
+        {cloudSyncError && (
+          <p className="mb-3 text-xs font-semibold text-[#b91c1c] bg-[#fee2e2] border border-red-200 px-3 py-2 rounded-lg">
+            {cloudSyncError}
+          </p>
+        )}
         <div className="flex flex-wrap gap-2">
           {!cloudAuthorized ? (
-            <button
-              type="button"
-              onClick={onConnectCloud}
-              className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-[#1d4ed8] rounded-lg hover:bg-[#1e40af] transition-colors cursor-pointer"
-            >
-              Conectar Google para sincronizar
-            </button>
+            <>
+              <button
+                type="button"
+                disabled={cloudSyncing}
+                onClick={onConnectCloud}
+                className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-white bg-[#1d4ed8] rounded-lg hover:bg-[#1e40af] transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {cloudSyncing
+                  ? 'Conectando...'
+                  : cloudUserEmail
+                    ? 'Cambiar cuenta de Google'
+                    : 'Conectar Google para sincronizar'}
+              </button>
+              {cloudUserEmail && (
+                <button
+                  type="button"
+                  onClick={onDisconnectCloud}
+                  className="px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+                >
+                  Cerrar sesión
+                </button>
+              )}
+            </>
           ) : (
             <button
               type="button"

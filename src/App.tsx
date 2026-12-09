@@ -39,6 +39,7 @@ import {
   createTaskInCloud,
   deleteStudentInCloud,
   deleteTaskInCloud,
+  formatCloudErrorMessage,
   getLocalPinHash,
   loadLocalCache,
   readCloudPinHash,
@@ -81,6 +82,8 @@ export default function App() {
   const [cloudInitialized, setCloudInitialized] = useState<boolean>(false);
   const [cloudUserEmail, setCloudUserEmail] = useState<string | null>(null);
   const [cloudAuthorized, setCloudAuthorized] = useState<boolean>(false);
+  const [cloudSyncing, setCloudSyncing] = useState<boolean>(false);
+  const [cloudSyncError, setCloudSyncError] = useState<string | null>(null);
 
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   const [compactView, setCompactView] = useState<boolean>(true);
@@ -159,7 +162,7 @@ export default function App() {
     }
     toastTimerRef.current = window.setTimeout(() => {
       setToastMessage('');
-    }, 2600);
+    }, 4000);
   }, []);
 
   // Mirror state locally whenever it changes
@@ -257,12 +260,12 @@ export default function App() {
     if (!authorized) return false;
     if (!cloudInitializedRef.current) {
       const { settings: curSettings, students: curStudents, tasks: curTasks } = latestStateRef.current;
-      const seeded = await bootstrapCloudIfEmpty(curSettings, curStudents, curTasks);
-      if (seeded) {
+      const { ready } = await bootstrapCloudIfEmpty(curSettings, curStudents, curTasks);
+      if (ready) {
         setCloudInitialized(true);
         cloudInitializedRef.current = true;
       }
-      return seeded;
+      return ready;
     }
     return true;
   }, []);
@@ -348,37 +351,46 @@ export default function App() {
   }, []);
 
   const connectGoogleForCloud = useCallback(async () => {
+    setCloudSyncError(null);
+    setCloudSyncing(true);
     try {
+      // Must be the first call inside the click handler so browsers never block the Google popup
       const cred = await signInWithPopup(auth, googleProvider);
       setCloudUserEmail(cred.user.email);
       const authorized = await checkCurrentUserIsAdmin();
       setCloudAuthorized(authorized);
       if (authorized) {
-        await ensureCloudReadyForWrite();
         const { settings: s, students: st, tasks: tk } = latestStateRef.current;
-        if (cloudInitializedRef.current) {
-          await syncFullStateToCloud(
-            s,
-            st,
-            tk,
-            cloudTasksRef.current.map((x) => x.id),
-            cloudStudentsRef.current.map((x) => x.docId)
-          );
+        const { ready, freshlySeeded } = await bootstrapCloudIfEmpty(s, st, tk);
+        if (ready) {
+          setCloudInitialized(true);
+          cloudInitializedRef.current = true;
+          if (!freshlySeeded) {
+            await syncFullStateToCloud(s, st, tk);
+          }
+          setLastSavedTime(formatTimeHMS());
+          setCloudSyncError(null);
+          showToast('✓ Sincronizado con Google. Los padres ya pueden ver los cambios.');
         }
-        setLastSavedTime(formatTimeHMS());
-        showToast('Sincronizado con la nube. Los padres ya pueden ver los cambios.');
       } else {
-        showToast('Cuenta conectada sin permisos de escritura. Modo local activo.');
+        const msg = `La cuenta ${cred.user.email || 'seleccionada'} no tiene permisos de maestro. Selecciona tu cuenta de maestro.`;
+        setCloudSyncError(msg);
+        showToast(msg);
       }
-    } catch {
-      showToast('Modo Maestro activo localmente (puedes conectar Google en Ajustes).');
+    } catch (err) {
+      const msg = formatCloudErrorMessage(err);
+      setCloudSyncError(msg);
+      showToast(msg);
+    } finally {
+      setCloudSyncing(false);
     }
-  }, [ensureCloudReadyForWrite, showToast]);
+  }, [showToast]);
 
   const handleDisconnectCloud = useCallback(async () => {
     await signOut(auth);
     setCloudUserEmail(null);
     setCloudAuthorized(false);
+    setCloudSyncError(null);
     showToast('Sesión de Google cerrada.');
   }, [showToast]);
 
@@ -394,21 +406,29 @@ export default function App() {
 
       setLoginOpen(false);
       setIsAdmin(true);
-      showToast('Modo Maestro activado.');
 
-      // If not signed in with Google yet, initiate cloud sign-in within this gesture
-      if (!auth.currentUser) {
-        void connectGoogleForCloud();
-      } else {
+      if (auth.currentUser) {
         const authorized = await checkCurrentUserIsAdmin();
         setCloudAuthorized(authorized);
-        if (authorized && !cloudInitializedRef.current) {
-          void ensureCloudReadyForWrite();
+        if (authorized) {
+          showToast('Modo Maestro activado y sincronizado con la nube.');
+          if (!cloudInitializedRef.current) {
+            try {
+              await ensureCloudReadyForWrite();
+            } catch (err) {
+              const msg = formatCloudErrorMessage(err);
+              setCloudSyncError(msg);
+              showToast(msg);
+            }
+          }
+          return true;
         }
       }
+
+      showToast('Modo Maestro activado. Haz clic en "Publicar en nube" para conectar Google.');
       return true;
     },
-    [connectGoogleForCloud, ensureCloudReadyForWrite, showToast]
+    [ensureCloudReadyForWrite, showToast]
   );
 
   const handleTrimesterChange = useCallback(
@@ -478,29 +498,32 @@ export default function App() {
     if (document.activeElement instanceof HTMLInputElement) {
       document.activeElement.blur();
     }
+    setCloudSyncing(true);
     try {
       await flushPendingGradeWrites();
-      const ready = await ensureCloudReadyForWrite();
-      if (ready) {
+      const authorized = await checkCurrentUserIsAdmin();
+      setCloudAuthorized(authorized);
+      if (authorized) {
         const { settings: s, students: st, tasks: tk } = latestStateRef.current;
-        await syncFullStateToCloud(
-          s,
-          st,
-          tk,
-          cloudTasksRef.current.map((x) => x.id),
-          cloudStudentsRef.current.map((x) => x.docId)
-        );
+        await syncFullStateToCloud(s, st, tk);
+        setCloudInitialized(true);
+        cloudInitializedRef.current = true;
+        setCloudSyncError(null);
         setLastSavedTime(formatTimeHMS());
         showToast('✓ Todos los cambios han sido guardados en la nube.');
       } else {
         setLastSavedTime(formatTimeHMS());
-        showToast('✓ Guardado localmente. Conecta Google para publicar a padres.');
+        showToast('✓ Guardado localmente. Pulsa "Publicar en nube" para conectar Google.');
       }
-    } catch {
+    } catch (err) {
       setLastSavedTime(formatTimeHMS());
-      showToast('Guardado localmente.');
+      const msg = formatCloudErrorMessage(err);
+      setCloudSyncError(msg);
+      showToast(msg);
+    } finally {
+      setCloudSyncing(false);
     }
-  }, [ensureCloudReadyForWrite, flushPendingGradeWrites, showToast]);
+  }, [flushPendingGradeWrites, showToast]);
 
   const handleSaveTaskModal = useCallback(
     async (payload: {
@@ -751,19 +774,15 @@ export default function App() {
             );
             await clearRosterInCloud(remoteStudentIds, remoteTaskIds);
           } else {
-            await syncFullStateToCloud(
-              nextSettings,
-              [],
-              clearedTasks,
-              cloudTasksRef.current.map((t) => t.id),
-              Array.from(new Set([...studentDocIds, ...cloudStudentsRef.current.map((s) => s.docId)]))
-            );
+            await syncFullStateToCloud(nextSettings, [], clearedTasks);
             setCloudInitialized(true);
             cloudInitializedRef.current = true;
           }
         }
-      } catch {
-        showToast('Cambios aplicados localmente (revisa conexión a la nube).');
+      } catch (err) {
+        const msg = formatCloudErrorMessage(err);
+        setCloudSyncError(msg);
+        showToast(msg);
       }
     },
     [cancelPendingGradeWrites, isAdmin, settings, showToast, students, tasks]
@@ -873,13 +892,7 @@ export default function App() {
         setLastSavedTime(formatTimeHMS());
 
         if (await checkCurrentUserIsAdmin()) {
-          await syncFullStateToCloud(
-            nextSettings,
-            nextStudents,
-            nextTasks,
-            cloudTasksRef.current.map((x) => x.id),
-            cloudStudentsRef.current.map((x) => x.docId)
-          );
+          await syncFullStateToCloud(nextSettings, nextStudents, nextTasks);
           setCloudInitialized(true);
           cloudInitializedRef.current = true;
         }
@@ -1012,11 +1025,12 @@ export default function App() {
 
             <button
               type="button"
+              disabled={cloudSyncing}
               onClick={() => void handleManualSave()}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-[#dcfce7] border border-[#86efac] text-[#166534] rounded-md hover:bg-[#bbf7d0] transition-colors whitespace-nowrap cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-[#dcfce7] border border-[#86efac] text-[#166534] rounded-md hover:bg-[#bbf7d0] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
             >
               <Save className="w-3.5 h-3.5" />
-              Guardar
+              {cloudSyncing ? 'Guardando...' : 'Guardar'}
             </button>
 
             <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#15803d] font-numeric whitespace-nowrap">
@@ -1027,12 +1041,13 @@ export default function App() {
             {!cloudAuthorized && (
               <button
                 type="button"
+                disabled={cloudSyncing}
                 onClick={() => void connectGoogleForCloud()}
                 title="Conectar cuenta Google de Maestro para publicar cambios a padres en vivo"
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#1e3a8a] bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors whitespace-nowrap cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#1e3a8a] bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
               >
                 <CloudUpload className="w-3.5 h-3.5" />
-                Publicar en nube
+                {cloudSyncing ? 'Conectando...' : 'Publicar en nube'}
               </button>
             )}
 
@@ -1194,6 +1209,8 @@ export default function App() {
         nextStudentNumber={nextStudentNumber}
         cloudUserEmail={cloudUserEmail}
         cloudAuthorized={cloudAuthorized}
+        cloudSyncing={cloudSyncing}
+        cloudSyncError={cloudSyncError}
         onClose={() => setSettingsOpen(false)}
         onSaveSettings={handleSaveSettings}
         onAddStudent={handleAddStudent}

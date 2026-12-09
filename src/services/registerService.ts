@@ -4,6 +4,7 @@ import {
   deleteField,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   orderBy,
@@ -157,10 +158,48 @@ export function setLocalPinHash(hash: string): void {
   }
 }
 
+export function formatCloudErrorMessage(error: unknown): string {
+  const errObj = error as { code?: string; message?: string } | null;
+  const code = String(errObj?.code || '');
+  const msg = String(errObj?.message || error || '');
+
+  if (code === 'auth/popup-blocked' || msg.includes('popup-blocked')) {
+    return 'El navegador bloqueó la ventana de Google. Permite ventanas emergentes e intenta de nuevo.';
+  }
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    msg.includes('popup-closed-by-user')
+  ) {
+    return 'Se cerró la ventana de Google antes de completar el inicio de sesión.';
+  }
+  if (code === 'auth/unauthorized-domain' || msg.includes('unauthorized-domain')) {
+    return 'Este dominio aún no está autorizado en Firebase Authentication.';
+  }
+  if (code === 'auth/operation-not-allowed' || msg.includes('operation-not-allowed')) {
+    return 'El inicio de sesión con Google no está habilitado en Firebase.';
+  }
+  if (code === 'auth/network-request-failed' || msg.includes('network-request-failed')) {
+    return 'Sin conexión a internet para conectar con Google.';
+  }
+  if (
+    code === 'permission-denied' ||
+    msg.includes('permission-denied') ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('Missing or insufficient permissions')
+  ) {
+    return 'Permiso denegado en la nube. Verifica que iniciaste sesión con tu cuenta de maestro autorizada.';
+  }
+  if (msg.includes('Quota exceeded')) {
+    return 'Se alcanzó el límite diario gratuito de la base de datos.';
+  }
+  return 'No se pudo sincronizar con la nube. Los cambios quedaron guardados localmente.';
+}
+
 export async function checkCurrentUserIsAdmin(): Promise<boolean> {
   const user = auth.currentUser;
   if (!user || !user.emailVerified) return false;
-  if (user.email === BOOTSTRAP_ADMIN_EMAIL) return true;
+  if (user.email?.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase()) return true;
   try {
     const snap = await getDoc(doc(db, 'admins', user.uid));
     return snap.exists() && snap.data()?.role === 'admin';
@@ -282,60 +321,27 @@ async function commitInChunks(ops: BatchOp[], chunkSize: number = 400): Promise<
 }
 
 /**
- * Guarded one-time bootstrap: uploads the preloaded 35 students, 21 tasks, and settings
- * to Firestore when an authenticated teacher saves for the first time.
+ * Guarded one-time bootstrap: uploads the preloaded students, tasks, and settings
+ * to Firestore when an authenticated teacher connects for the first time.
+ * Returns { ready, freshlySeeded } so callers don't trigger a redundant second full sync.
  */
 export async function bootstrapCloudIfEmpty(
   settings: PublicSettings,
   students: Student[],
   tasks: TaskItem[]
-): Promise<boolean> {
+): Promise<{ ready: boolean; freshlySeeded: boolean }> {
   const isAdmin = await checkCurrentUserIsAdmin();
-  if (!isAdmin) return false;
+  if (!isAdmin) return { ready: false, freshlySeeded: false };
 
   const settingsRef = doc(db, 'settings', 'public');
   try {
     const existingSnap = await getDoc(settingsRef);
     if (existingSnap.exists() && existingSnap.data()?.initialized === true) {
-      return true;
+      return { ready: true, freshlySeeded: false };
     }
 
-    const ops: BatchOp[] = [];
-    const cleanSettings = sanitizeSettings({ ...settings, initialized: true });
-    ops.push((batch) =>
-      batch.set(settingsRef, {
-        ...cleanSettings,
-        updatedAt: serverTimestamp(),
-      })
-    );
-
-    for (const st of students.slice(0, 200)) {
-      const docId = sanitizeId(st.docId || `s_${st.id}`, 's');
-      ops.push((batch) =>
-        batch.set(doc(db, 'students', docId), {
-          id: Math.max(1, Math.round(st.id)),
-          listNumber: Math.max(1, Math.min(200, Math.round(st.listNumber))),
-          name: st.name.trim().slice(0, 100) || 'ALUMNO',
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
-      );
-    }
-
-    for (const t of tasks.slice(0, 400)) {
-      const docId = sanitizeId(t.id, 'task');
-      const payload = sanitizeTaskPayload(t);
-      ops.push((batch) =>
-        batch.set(doc(db, 'tasks', docId), {
-          ...payload,
-          createdAt: serverTimestamp(),
-          updatedAt: serverTimestamp(),
-        })
-      );
-    }
-
-    await commitInChunks(ops);
-    return true;
+    await syncFullStateToCloud(settings, students, tasks);
+    return { ready: true, freshlySeeded: true };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'settings/public');
   }
@@ -453,14 +459,27 @@ export async function addStudentInCloud(student: Student): Promise<void> {
   const isAdmin = await checkCurrentUserIsAdmin();
   if (!isAdmin) return;
   const safeId = sanitizeId(student.docId || `s_${student.id}`, 's');
+  const cleanId = Math.max(1, Math.min(10000, Math.round(student.id)));
+  const cleanListNumber = Math.max(1, Math.min(200, Math.round(student.listNumber)));
+  const cleanName = student.name.trim().slice(0, 100) || 'ALUMNO';
+  const ref = doc(db, 'students', safeId);
   try {
-    await setDoc(doc(db, 'students', safeId), {
-      id: Math.max(1, Math.round(student.id)),
-      listNumber: Math.max(1, Math.min(200, Math.round(student.listNumber))),
-      name: student.name.trim().slice(0, 100) || 'ALUMNO',
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    });
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists() && Number(existingSnap.data()?.id) === cleanId) {
+      await updateDoc(ref, {
+        listNumber: cleanListNumber,
+        name: cleanName,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        id: cleanId,
+        listNumber: cleanListNumber,
+        name: cleanName,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, `students/${safeId}`);
   }
@@ -470,13 +489,33 @@ export async function addStudentsBulkInCloud(newStudents: Student[]): Promise<vo
   const isAdmin = await checkCurrentUserIsAdmin();
   if (!isAdmin || newStudents.length === 0) return;
   try {
+    const existingSnap = await getDocs(
+      query(collection(db, 'students'), where('listNumber', '>=', 1), limit(200))
+    );
+    const existingMap = new Map<string, number>();
+    existingSnap.docs.forEach((d) => {
+      existingMap.set(d.id, Number(d.data()?.id));
+    });
+
     const ops: BatchOp[] = newStudents.slice(0, 200).map((st) => {
       const safeId = sanitizeId(st.docId || `s_${st.id}`, 's');
+      const cleanId = Math.max(1, Math.min(10000, Math.round(st.id)));
+      const cleanListNumber = Math.max(1, Math.min(200, Math.round(st.listNumber)));
+      const cleanName = st.name.trim().slice(0, 100) || 'ALUMNO';
+      const ref = doc(db, 'students', safeId);
+      if (existingMap.has(safeId) && existingMap.get(safeId) === cleanId) {
+        return (batch) =>
+          batch.update(ref, {
+            listNumber: cleanListNumber,
+            name: cleanName,
+            updatedAt: serverTimestamp(),
+          });
+      }
       return (batch) =>
-        batch.set(doc(db, 'students', safeId), {
-          id: Math.max(1, Math.round(st.id)),
-          listNumber: Math.max(1, Math.min(200, Math.round(st.listNumber))),
-          name: st.name.trim().slice(0, 100) || 'ALUMNO',
+        batch.set(ref, {
+          id: cleanId,
+          listNumber: cleanListNumber,
+          name: cleanName,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         });
@@ -525,14 +564,39 @@ export async function clearRosterInCloud(
 export async function syncFullStateToCloud(
   settings: PublicSettings,
   students: Student[],
-  tasks: TaskItem[],
-  existingTaskIds: string[],
-  existingStudentDocIds: string[]
+  tasks: TaskItem[]
 ): Promise<void> {
   const isAdmin = await checkCurrentUserIsAdmin();
   if (!isAdmin) return;
 
   try {
+    // Read actual live documents from Firestore so create vs update never violates immutable createdAt rules
+    const [existingStudentsSnap, existingTasksSnap] = await Promise.all([
+      getDocs(query(collection(db, 'students'), where('listNumber', '>=', 1), limit(200))),
+      getDocs(query(collection(db, 'tasks'), where('trimester', 'in', TRIMESTERS), limit(500))),
+    ]);
+
+    const existingStudentMap = new Map<string, number>();
+    existingStudentsSnap.docs.forEach((d) => {
+      existingStudentMap.set(d.id, Number(d.data()?.id));
+    });
+
+    const existingTaskSet = new Set<string>(existingTasksSnap.docs.map((d) => d.id));
+
+    // Step 1: If any student docId exists with a mismatched immutable `id`, delete it first before recreating
+    const preDeleteOps: BatchOp[] = [];
+    for (const st of students.slice(0, 200)) {
+      const docId = sanitizeId(st.docId || `s_${st.id}`, 's');
+      const cleanId = Math.max(1, Math.min(10000, Math.round(st.id)));
+      if (existingStudentMap.has(docId) && existingStudentMap.get(docId) !== cleanId) {
+        preDeleteOps.push((batch) => batch.delete(doc(db, 'students', docId)));
+        existingStudentMap.delete(docId);
+      }
+    }
+    if (preDeleteOps.length > 0) {
+      await commitInChunks(preDeleteOps);
+    }
+
     const ops: BatchOp[] = [];
     const cleanSettings = sanitizeSettings({ ...settings, initialized: true });
     ops.push((batch) =>
@@ -542,39 +606,40 @@ export async function syncFullStateToCloud(
       })
     );
 
-    const existingStudentSet = new Set(existingStudentDocIds);
     const nextStudentIds = new Set<string>();
     for (const st of students.slice(0, 200)) {
       const docId = sanitizeId(st.docId || `s_${st.id}`, 's');
+      const cleanId = Math.max(1, Math.min(10000, Math.round(st.id)));
+      const cleanListNumber = Math.max(1, Math.min(200, Math.round(st.listNumber)));
+      const cleanName = st.name.trim().slice(0, 100) || 'ALUMNO';
       nextStudentIds.add(docId);
       const ref = doc(db, 'students', docId);
-      if (existingStudentSet.has(docId)) {
+      if (existingStudentMap.has(docId)) {
         ops.push((batch) =>
           batch.update(ref, {
-            listNumber: Math.max(1, Math.min(200, Math.round(st.listNumber))),
-            name: st.name.trim().slice(0, 100) || 'ALUMNO',
+            listNumber: cleanListNumber,
+            name: cleanName,
             updatedAt: serverTimestamp(),
           })
         );
       } else {
         ops.push((batch) =>
           batch.set(ref, {
-            id: Math.max(1, Math.round(st.id)),
-            listNumber: Math.max(1, Math.min(200, Math.round(st.listNumber))),
-            name: st.name.trim().slice(0, 100) || 'ALUMNO',
+            id: cleanId,
+            listNumber: cleanListNumber,
+            name: cleanName,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           })
         );
       }
     }
-    for (const oldId of existingStudentDocIds) {
+    for (const oldId of existingStudentMap.keys()) {
       if (!nextStudentIds.has(oldId)) {
         ops.push((batch) => batch.delete(doc(db, 'students', oldId)));
       }
     }
 
-    const existingTaskSet = new Set(existingTaskIds);
     const nextTaskIds = new Set<string>();
     for (const t of tasks.slice(0, 400)) {
       const docId = sanitizeId(t.id, 'task');
@@ -598,7 +663,7 @@ export async function syncFullStateToCloud(
         );
       }
     }
-    for (const oldId of existingTaskIds) {
+    for (const oldId of existingTaskSet.values()) {
       if (!nextTaskIds.has(oldId)) {
         ops.push((batch) => batch.delete(doc(db, 'tasks', oldId)));
       }
