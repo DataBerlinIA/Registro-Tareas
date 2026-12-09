@@ -1,0 +1,88 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    font-family: var(--font-sans);
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-numeric {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Adaptive compact Excel row height: fits all students on desktop without vertical scroll */
+.excel-row-compact {
+  height: 28px;
+}
+
+@media (min-width: 640px) {
+  .excel-row-compact {
+    height: clamp(15px, calc((100dvh - 158px) / var(--row-count, 35)), 25px);
+  }
+}
+
+.excel-row-comfortable {
+  height: 36px;
+}
+
+/* Remove number input spinners for crisp Excel cells */
+input[type="number"].excel-input {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+input[type="number"].excel-input::-webkit-outer-spin-button,
+input[type="number"].excel-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+/* Crisp custom scrollbars for wide horizontal sheets */
+.sheet-scroll {
+  -webkit-overflow-scrolling: touch;
+}
+
+.sheet-scroll::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+.sheet-scroll::-webkit-scrollbar-track {
+  background: #f1f5f9;
+}
+
+.sheet-scroll::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 5px;
+  border: 2px solid #f1f5f9;
+}
+
+.sheet-scroll::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+  .sheet-scroll {
+    overflow: visible !important;
+    height: auto !important;
+  }
+}

@@ -1,0 +1,229 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ==========================
+    // PRIMITIVE HELPERS
+    // ==========================
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrapAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'babeltranavila@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() ||
+        (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    // ==========================
+    // VALIDATION BLUEPRINTS
+    // ==========================
+    function isValidTrimester(val) {
+      return val in ['Trimestre 1', 'Trimestre 2', 'Trimestre 3'];
+    }
+
+    function isValidSubject(val) {
+      return val in [
+        'Lenguajes',
+        'Saberes y Pensamiento Científico',
+        'Ética, Naturaleza y Sociedades',
+        'De lo Humano y lo Comunitario',
+        'General'
+      ];
+    }
+
+    function isValidPublicSettings(data) {
+      return data.keys().hasAll([
+          'schoolName', 'groupName', 'cycleName', 'activeTrimester',
+          'maxPoints', 'gradingMode', 'initialized', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'schoolName', 'groupName', 'cycleName', 'activeTrimester',
+          'maxPoints', 'gradingMode', 'initialized', 'updatedAt'
+        ])
+        && data.schoolName is string && data.schoolName.size() >= 1 && data.schoolName.size() <= 120
+        && data.groupName is string && data.groupName.size() >= 1 && data.groupName.size() <= 80
+        && data.cycleName is string && data.cycleName.size() >= 1 && data.cycleName.size() <= 80
+        && isValidTrimester(data.activeTrimester)
+        && data.maxPoints is number && data.maxPoints >= 10 && data.maxPoints <= 100
+        && data.gradingMode in ['completion', 'grade']
+        && data.initialized is bool
+        && data.updatedAt == request.time;
+    }
+
+    function isValidSecuritySettings(data) {
+      return data.keys().hasAll(['pinHash', 'updatedAt'])
+        && data.keys().hasOnly(['pinHash', 'updatedAt'])
+        && data.pinHash is string && data.pinHash.size() == 64 && data.pinHash.matches('^[a-f0-9]{64}$')
+        && data.updatedAt == request.time;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['id', 'listNumber', 'name', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'listNumber', 'name', 'createdAt', 'updatedAt'])
+        && data.id is int && data.id >= 1 && data.id <= 10000
+        && data.listNumber is int && data.listNumber >= 1 && data.listNumber <= 200
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidTask(data) {
+      return data.keys().hasAll([
+          'number', 'trimester', 'date', 'subject', 'title',
+          'description', 'grades', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'number', 'trimester', 'date', 'subject', 'title',
+          'description', 'grades', 'createdAt', 'updatedAt'
+        ])
+        && data.number is int && data.number >= 1 && data.number <= 500
+        && isValidTrimester(data.trimester)
+        && data.date is string && data.date.size() <= 10 && data.date.matches('^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$')
+        && isValidSubject(data.subject)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 100
+        && data.description is string && data.description.size() <= 2000
+        && data.grades is map && data.grades.size() <= 200
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'createdAt'])
+        && data.keys().hasOnly(['email', 'role', 'createdAt'])
+        && data.email is string && data.email.size() >= 5 && data.email.size() <= 150
+        && data.role == 'admin'
+        && data.createdAt == request.time;
+    }
+
+    // ==========================
+    // CONNECTION PROBE
+    // ==========================
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // ==========================
+    // SETTINGS (SPLIT PUBLIC / PRIVATE)
+    // ==========================
+    match /settings/public {
+      allow get: if true;
+      allow create: if isVerifiedUser()
+        && isValidPublicSettings(incoming())
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidPublicSettings(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'schoolName', 'groupName', 'cycleName', 'activeTrimester',
+          'maxPoints', 'gradingMode', 'initialized', 'updatedAt'
+        ])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    match /settings/security {
+      allow get: if isAdmin();
+      allow create: if isVerifiedUser()
+        && isValidSecuritySettings(incoming())
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidSecuritySettings(incoming())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['pinHash', 'updatedAt'])
+        && isAdmin();
+      allow delete: if false;
+    }
+
+    // ==========================
+    // STUDENTS (PUBLIC CLASSROOM ROSTER - NO PII)
+    // ==========================
+    match /students/{studentId} {
+      allow get: if isValidId(studentId);
+      allow list: if resource.data.listNumber >= 1;
+      allow create: if isVerifiedUser()
+        && isValidId(studentId)
+        && isValidStudent(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(studentId)
+        && isValidStudent(incoming())
+        && incoming().id == existing().id
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['listNumber', 'name', 'updatedAt'])
+        && isAdmin();
+      allow delete: if isVerifiedUser()
+        && isValidId(studentId)
+        && isAdmin();
+    }
+
+    // ==========================
+    // TASKS & GRADES (PUBLIC CLASSROOM LEDGER - NO PII)
+    // ==========================
+    match /tasks/{taskId} {
+      allow get: if isValidId(taskId);
+      allow list: if isValidTrimester(resource.data.trimester);
+      allow create: if isVerifiedUser()
+        && isValidId(taskId)
+        && isValidTask(incoming())
+        && incoming().createdAt == request.time
+        && isAdmin();
+      allow update: if isVerifiedUser()
+        && isValidId(taskId)
+        && isValidTask(incoming())
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action 1: Update grades map cell(s)
+          incoming().diff(existing()).affectedKeys().hasOnly(['grades', 'updatedAt']) ||
+          // Action 2: Edit task metadata
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'number', 'trimester', 'date', 'subject', 'title', 'description', 'updatedAt'
+          ]) ||
+          // Action 3: Full admin sync/restore
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'number', 'trimester', 'date', 'subject', 'title', 'description', 'grades', 'updatedAt'
+          ]))
+        )
+        && isAdmin();
+      allow delete: if isVerifiedUser()
+        && isValidId(taskId)
+        && isAdmin();
+    }
+
+    // ==========================
+    // ADMINS (STRICTLY RESTRICTED)
+    // ==========================
+    match /admins/{adminUid} {
+      allow get: if isVerifiedUser() && isValidId(adminUid) && (request.auth.uid == adminUid || isBootstrapAdmin());
+      allow list: if isBootstrapAdmin() && resource.data.role == 'admin';
+      allow create: if isBootstrapAdmin()
+        && isValidId(adminUid)
+        && isValidAdminUser(incoming());
+      allow update: if false;
+      allow delete: if isBootstrapAdmin() && isValidId(adminUid);
+    }
+  }
+}

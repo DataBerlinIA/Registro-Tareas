@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Registro de Tareas — 4°B</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- Barra superior -->
+  <header class="topbar">
+    <div class="brand">
+      <span style="font-size: 1.3rem;" aria-hidden="true">📋</span>
+      <div>
+        <h1 id="headerTitle">REGISTRO DE TAREAS — 4°B</h1>
+        <div class="brand-sub" id="headerSub">Escuela Primaria Justo Sierra Méndez · Ciclo Escolar 2026–2027</div>
+      </div>
+    </div>
+
+    <div class="topbar-right">
+      <span class="sync-pill" id="syncBadge">
+        <span class="sync-dot local" id="syncDot"></span>
+        <span id="syncText">Modo local</span>
+      </span>
+      <button class="btn btn-white" id="btnToggleAdmin">🔐 Acceso Maestro</button>
+    </div>
+  </header>
+
+  <!-- Barra de herramientas -->
+  <div class="toolbar">
+    <div class="toolbar-group">
+      <input
+        type="text"
+        id="studentSearch"
+        class="search-input"
+        placeholder="🔍 Buscar alumno (# de lista o nombre)..."
+        autocomplete="off"
+      />
+      <select id="trimesterSelect" class="trimester-select" aria-label="Trimestre">
+        <option value="Trimestre 1">Trimestre 1</option>
+        <option value="Trimestre 2" selected>Trimestre 2</option>
+        <option value="Trimestre 3">Trimestre 3</option>
+      </select>
+      <button class="btn" id="btnJumpLatest" title="Ir a la última columna de tarea">
+        Ir a última tarea →
+      </button>
+    </div>
+
+    <!-- Controles exclusivos de Maestro -->
+    <div class="toolbar-group hidden" id="adminToolbar">
+      <button class="btn btn-primary" id="btnNewTask">➕ Nueva tarea (columna)</button>
+      <button class="btn" id="btnManualSave" style="background: #dcfce7; border-color: #86efac; color: #166534;">💾 Guardar</button>
+      <span id="saveStatusText" style="font-size: 0.78rem; font-weight: 600; color: #15803d;">✓ Guardado</span>
+      <button class="btn" id="btnExportCsv">📥 Exportar Excel</button>
+      <button class="btn" id="btnOpenSettings">⚙️ Ajustes</button>
+    </div>
+  </div>
+
+  <!-- Aviso contextual -->
+  <div id="infoStrip" class="info-strip hidden"></div>
+
+  <!-- Hoja principal tipo Excel -->
+  <main class="sheet-container" id="sheetContainer">
+    <table class="sheet-table" id="sheetTable">
+      <thead id="sheetHead"></thead>
+      <tbody id="sheetBody"></tbody>
+    </table>
+  </main>
+
+  <!-- Barra inferior -->
+  <footer class="sheet-footer">
+    <div class="legend">
+      <span class="legend-item"><span class="legend-box" style="background: var(--success-bg); border: 1px solid var(--success);"></span> 8 – 10</span>
+      <span class="legend-item"><span class="legend-box" style="background: var(--warning-bg); border: 1px solid var(--warning);"></span> 6 – 7.9</span>
+      <span class="legend-item"><span class="legend-box" style="background: var(--danger-bg); border: 1px solid var(--danger);"></span> 0 – 5.9</span>
+      <span class="legend-item"><span class="legend-box" style="background: var(--today-bg); border: 1px solid var(--today-border);"></span> Tarea de HOY</span>
+    </div>
+    <div id="footerHint">Haz clic en el encabezado de cualquier columna para ver la descripción de la tarea.</div>
+  </footer>
+
+  <!-- Modal: Login de Maestro (sin mostrar contraseña) -->
+  <div id="loginModal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width: 360px;">
+      <h2>🔐 Acceso de Maestro</h2>
+      <p class="modal-sub">Ingresa tu contraseña de administrador.</p>
+      <form id="loginForm">
+        <div class="form-group">
+          <label for="loginPin">Contraseña</label>
+          <input type="password" id="loginPin" placeholder="••••" autocomplete="current-password" required />
+        </div>
+        <div id="loginError" style="color: var(--danger); font-size: 0.82rem; margin-bottom: 0.5rem;" class="hidden">
+          Contraseña incorrecta.
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-close-modal="loginModal">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Entrar</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Ver Descripción de Tarea -->
+  <div id="taskViewModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <h2 id="viewTaskTitle">Tarea #1</h2>
+      <div class="modal-sub" id="viewTaskMeta"></div>
+      <div class="task-detail-box" id="viewTaskDesc"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn hidden" id="btnEditFromView">✏️ Editar tarea</button>
+        <button type="button" class="btn btn-danger hidden" id="btnDeleteFromView">🗑️ Borrar columna</button>
+        <button type="button" class="btn btn-primary" data-close-modal="taskViewModal">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Crear / Editar Columna de Tarea -->
+  <div id="taskEditModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <h2 id="taskModalHeading">➕ Nueva tarea (nueva columna)</h2>
+      <p class="modal-sub">Se agregará una nueva columna vacía para asignar calificaciones del 0 al 10.</p>
+      <form id="taskForm">
+        <input type="hidden" id="editTaskId" value="" />
+        <div class="form-row">
+          <div class="form-group">
+            <label for="taskTitle">Título corto (encabezado) *</label>
+            <input type="text" id="taskTitle" placeholder="Ej. Pág. 15 Proy. Aula" required />
+          </div>
+          <div class="form-group">
+            <label for="taskDate">Fecha (opcional)</label>
+            <input type="date" id="taskDate" />
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="taskSubject">Materia / Campo Formativo</label>
+          <select id="taskSubject"></select>
+        </div>
+        <div class="form-group">
+          <label for="taskDesc">Descripción completa (opcional, para padres y alumnos)</label>
+          <textarea id="taskDesc" placeholder="Ej. Trabajar la página 15 de Proyectos de Aula y el anexo 2 donde el alumno debe redactar un texto..."></textarea>
+        </div>
+        <div class="modal-actions">
+          <button type="button" class="btn" data-close-modal="taskEditModal">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar columna</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Ajustes -->
+  <div id="settingsModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <h2>⚙️ Ajustes del Registro</h2>
+      <form id="settingsForm">
+        <div class="form-row">
+          <div class="form-group">
+            <label for="setGroupName">Grupo</label>
+            <input type="text" id="setGroupName" />
+          </div>
+          <div class="form-group">
+            <label for="setMaxPoints">Puntaje máximo</label>
+            <input type="number" id="setMaxPoints" min="10" max="100" />
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group">
+            <label for="setGradingMode">Cálculo de 70 puntos</label>
+            <select id="setGradingMode">
+              <option value="completion">Por entregas (tareas entregadas ÷ total × 70 pts)</option>
+              <option value="grade">Por calificación (promedio 0–10 escalado a 70 pts)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label for="setAdminPin">Contraseña de Maestro</label>
+            <input type="password" id="setAdminPin" minlength="4" placeholder="Nueva contraseña (opcional)" />
+          </div>
+        </div>
+        <button type="submit" class="btn btn-primary">Guardar ajustes</button>
+      </form>
+
+      <div class="divider"></div>
+
+      <h3 style="font-size: 0.92rem; margin-bottom: 0.5rem;">👥 Agregar alumno a la lista</h3>
+      <form id="addStudentForm" style="display: flex; gap: 0.45rem; margin-bottom: 0.5rem;">
+        <input type="number" id="newStudentNum" placeholder="#" min="1" style="width: 72px; padding: 0.42rem; border: 1px solid var(--border); border-radius: 7px;" required />
+        <input type="text" id="newStudentName" placeholder="Nombre del alumno" style="flex: 1; padding: 0.42rem 0.6rem; border: 1px solid var(--border); border-radius: 7px;" required />
+        <button type="submit" class="btn btn-primary">Agregar</button>
+      </form>
+
+      <div class="divider"></div>
+
+      <h3 style="font-size: 0.92rem; margin-bottom: 0.5rem;">💾 Respaldo y Nube (Firebase)</h3>
+      <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; margin-bottom: 0.75rem;">
+        <button type="button" class="btn" id="btnExportJson">Descargar respaldo (.json)</button>
+        <label class="btn" style="cursor: pointer;">
+          Restaurar (.json)
+          <input type="file" id="importJsonInput" accept=".json" class="hidden" />
+        </label>
+      </div>
+      <div class="form-group">
+        <label for="firebaseConfigInput">Configuración JSON de Firebase (opcional para padres en vivo)</label>
+        <textarea id="firebaseConfigInput" placeholder='{"apiKey":"...","projectId":"..."}' style="min-height: 68px; font-family: monospace; font-size: 0.76rem;"></textarea>
+      </div>
+      <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+        <button type="button" class="btn btn-primary" id="btnSaveFirebase">Conectar Firebase</button>
+        <button type="button" class="btn" id="btnDisconnectFirebase">Desconectar</button>
+      </div>
+
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close-modal="settingsModal">Cerrar</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+
+  <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js"></script>
+  <script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore-compat.js"></script>
+  <script src="firebase-config.js"></script>
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

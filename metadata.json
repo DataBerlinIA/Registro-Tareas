@@ -1,0 +1,6 @@
+{
+  "name": "Registro de Tareas — 4°B",
+  "description": "Registro escolar de tareas tipo hoja de cálculo para 4°B Turno Matutino, Escuela Primaria Justo Sierra Méndez, con vista en tiempo real para padres y modo maestro.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

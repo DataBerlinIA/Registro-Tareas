@@ -1,0 +1,229 @@
+{
+  "entities": {
+    "PublicSettings": {
+      "title": "PublicSettings",
+      "description": "Configuración pública del registro escolar visible para padres y maestro.",
+      "type": "object",
+      "properties": {
+        "schoolName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Nombre de la escuela primaria"
+        },
+        "groupName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Grupo y turno"
+        },
+        "cycleName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Ciclo escolar"
+        },
+        "activeTrimester": {
+          "type": "string",
+          "enum": ["Trimestre 1", "Trimestre 2", "Trimestre 3"],
+          "description": "Trimestre activo por defecto"
+        },
+        "maxPoints": {
+          "type": "number",
+          "description": "Puntaje máximo del periodo (por defecto 70)"
+        },
+        "gradingMode": {
+          "type": "string",
+          "enum": ["completion", "grade"],
+          "description": "Modo de cálculo de puntos"
+        },
+        "initialized": {
+          "type": "boolean",
+          "description": "Bandera de precarga inicial completada"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Última actualización en servidor"
+        }
+      },
+      "required": [
+        "schoolName",
+        "groupName",
+        "cycleName",
+        "activeTrimester",
+        "maxPoints",
+        "gradingMode",
+        "initialized",
+        "updatedAt"
+      ]
+    },
+    "SecuritySettings": {
+      "title": "SecuritySettings",
+      "description": "Configuración privada de contraseña del maestro (solo acceso administrador).",
+      "type": "object",
+      "properties": {
+        "pinHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$",
+          "description": "Hash SHA-256 hexadecimal de la contraseña del maestro"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Última actualización en servidor"
+        }
+      },
+      "required": ["pinHash", "updatedAt"]
+    },
+    "Student": {
+      "title": "Student",
+      "description": "Alumno inscrito en la lista del grupo.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "number",
+          "description": "Identificador numérico del alumno"
+        },
+        "listNumber": {
+          "type": "number",
+          "description": "Número de lista del alumno"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Nombre del alumno en lista"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Fecha de creación en servidor"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Última actualización en servidor"
+        }
+      },
+      "required": ["id", "listNumber", "name", "createdAt", "updatedAt"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Columna de tarea escolar con sus calificaciones por alumno.",
+      "type": "object",
+      "properties": {
+        "number": {
+          "type": "number",
+          "description": "Número consecutivo de la tarea en el trimestre"
+        },
+        "trimester": {
+          "type": "string",
+          "enum": ["Trimestre 1", "Trimestre 2", "Trimestre 3"],
+          "description": "Trimestre al que pertenece la tarea"
+        },
+        "date": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(|\\d{4}-\\d{2}-\\d{2})$",
+          "description": "Fecha YYYY-MM-DD o vacío"
+        },
+        "subject": {
+          "type": "string",
+          "enum": [
+            "Lenguajes",
+            "Saberes y Pensamiento Científico",
+            "Ética, Naturaleza y Sociedades",
+            "De lo Humano y lo Comunitario",
+            "General"
+          ],
+          "description": "Campo formativo o materia"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Título corto visible en el encabezado"
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 2000,
+          "description": "Descripción detallada e indicaciones de la tarea"
+        },
+        "grades": {
+          "type": "object",
+          "description": "Mapa nativo { [studentId]: calificación 0-10 }"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Fecha de creación en servidor"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Última actualización en servidor"
+        }
+      },
+      "required": [
+        "number",
+        "trimester",
+        "date",
+        "subject",
+        "title",
+        "description",
+        "grades",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Maestro autorizado para escribir en el registro escolar.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 150,
+          "description": "Correo del maestro autorizado"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["admin"],
+          "description": "Rol de administrador"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Fecha de alta en servidor"
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/settings/public": {
+      "schema": { "$ref": "#/entities/PublicSettings" },
+      "description": "Documento único con la configuración pública del grupo."
+    },
+    "/settings/security": {
+      "schema": { "$ref": "#/entities/SecuritySettings" },
+      "description": "Documento privado con el hash de contraseña del maestro."
+    },
+    "/students/{studentId}": {
+      "schema": { "$ref": "#/entities/Student" },
+      "description": "Lista oficial de alumnos del grupo."
+    },
+    "/tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/Task" },
+      "description": "Columnas de tareas por trimestre y mapa de calificaciones."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Registro de cuentas de maestro autorizadas."
+    }
+  }
+}
