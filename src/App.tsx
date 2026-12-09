@@ -350,7 +350,7 @@ export default function App() {
     el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' });
   }, []);
 
-  const connectGoogleForCloud = useCallback(async () => {
+  const connectGoogleForCloud = useCallback(async (): Promise<boolean> => {
     setCloudSyncError(null);
     setCloudSyncing(true);
     try {
@@ -371,20 +371,33 @@ export default function App() {
           setLastSavedTime(formatTimeHMS());
           setCloudSyncError(null);
           showToast('✓ Sincronizado con Google. Los padres ya pueden ver los cambios.');
+          return true;
         }
+        return false;
       } else {
         const msg = `La cuenta ${cred.user.email || 'seleccionada'} no tiene permisos de maestro. Selecciona tu cuenta de maestro.`;
         setCloudSyncError(msg);
         showToast(msg);
+        return false;
       }
     } catch (err) {
       const msg = formatCloudErrorMessage(err);
       setCloudSyncError(msg);
       showToast(msg);
+      return false;
     } finally {
       setCloudSyncing(false);
     }
   }, [showToast]);
+
+  const handleLoginWithGoogle = useCallback(async (): Promise<boolean> => {
+    const ok = await connectGoogleForCloud();
+    if (ok) {
+      setLoginOpen(false);
+      setIsAdmin(true);
+    }
+    return ok;
+  }, [connectGoogleForCloud]);
 
   const handleDisconnectCloud = useCallback(async () => {
     await signOut(auth);
@@ -1177,6 +1190,8 @@ export default function App() {
         open={loginOpen}
         onClose={() => setLoginOpen(false)}
         onSubmitPassword={handleVerifyTeacherPassword}
+        onLoginWithGoogle={handleLoginWithGoogle}
+        cloudSyncing={cloudSyncing}
       />
 
       <TaskViewModal
@@ -1219,7 +1234,9 @@ export default function App() {
         onClearAllStudents={handleClearAllStudents}
         onExportJson={handleExportJson}
         onImportJson={handleImportJson}
-        onConnectCloud={connectGoogleForCloud}
+        onConnectCloud={async () => {
+          await connectGoogleForCloud();
+        }}
         onDisconnectCloud={handleDisconnectCloud}
       />
 

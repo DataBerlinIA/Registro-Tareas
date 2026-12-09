@@ -78,17 +78,25 @@ interface LoginModalProps {
   open: boolean;
   onClose: () => void;
   onSubmitPassword: (password: string) => Promise<boolean>;
+  onLoginWithGoogle: () => Promise<boolean>;
+  cloudSyncing: boolean;
 }
 
-export function LoginModal({ open, onClose, onSubmitPassword }: LoginModalProps) {
+export function LoginModal({
+  open,
+  onClose,
+  onSubmitPassword,
+  onLoginWithGoogle,
+  cloudSyncing,
+}: LoginModalProps) {
   const [pin, setPin] = useState('');
-  const [error, setError] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
     if (open) {
       setPin('');
-      setError(false);
+      setError(null);
       setSubmitting(false);
     }
   }, [open]);
@@ -96,11 +104,19 @@ export function LoginModal({ open, onClose, onSubmitPassword }: LoginModalProps)
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
-    setError(false);
+    setError(null);
     const ok = await onSubmitPassword(pin);
     setSubmitting(false);
     if (!ok) {
-      setError(true);
+      setError('Contraseña incorrecta.');
+    }
+  };
+
+  const handleGoogleClick = async () => {
+    setError(null);
+    const ok = await onLoginWithGoogle();
+    if (!ok) {
+      setError('No se pudo iniciar sesión con Google como maestro.');
     }
   };
 
@@ -109,56 +125,74 @@ export function LoginModal({ open, onClose, onSubmitPassword }: LoginModalProps)
       open={open}
       onClose={onClose}
       title="Acceso de Maestro"
-      subtitle="Ingresa tu contraseña de administrador."
+      subtitle="Entra con tu cuenta de Google para sincronizar en Firebase o usa tu contraseña."
       maxWidthClass="max-w-sm"
     >
-      <form onSubmit={handleSubmit} className="space-y-4">
-        <div>
-          <label htmlFor="teacher-pass" className="block text-xs font-semibold text-slate-600 mb-1.5">
-            Contraseña
-          </label>
-          <div className="relative">
-            <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              id="teacher-pass"
-              type="password"
-              value={pin}
-              onChange={(e) => {
-                setPin(e.target.value);
-                if (error) setError(false);
-              }}
-              placeholder="••••"
-              autoComplete="current-password"
-              autoFocus
-              required
-              className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1d4ed8] focus:ring-2 focus:ring-blue-100"
-            />
+      <div className="space-y-4">
+        <button
+          type="button"
+          disabled={cloudSyncing || submitting}
+          onClick={() => void handleGoogleClick()}
+          className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-semibold text-white bg-[#1d4ed8] rounded-lg hover:bg-[#1e40af] transition-colors cursor-pointer disabled:opacity-60"
+        >
+          <Cloud className="w-4 h-4" />
+          {cloudSyncing ? 'Conectando con Google...' : 'Entrar con Google (Sincronización en vivo)'}
+        </button>
+
+        <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-400 uppercase tracking-wide">
+          <span className="flex-1 h-px bg-slate-200" />
+          <span>o con contraseña</span>
+          <span className="flex-1 h-px bg-slate-200" />
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <label htmlFor="teacher-pass" className="block text-xs font-semibold text-slate-600 mb-1.5">
+              Contraseña
+            </label>
+            <div className="relative">
+              <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                id="teacher-pass"
+                type="password"
+                value={pin}
+                onChange={(e) => {
+                  setPin(e.target.value);
+                  if (error) setError(null);
+                }}
+                placeholder="••••"
+                autoComplete="current-password"
+                autoFocus
+                required
+                className="w-full pl-9 pr-3 py-2.5 text-sm border border-slate-300 rounded-lg focus:outline-none focus:border-[#1d4ed8] focus:ring-2 focus:ring-blue-100"
+              />
+            </div>
           </div>
-        </div>
 
-        {error && (
-          <p className="text-xs font-semibold text-[#b91c1c] bg-[#fee2e2] px-3 py-2 rounded-lg">
-            Contraseña incorrecta.
-          </p>
-        )}
+          {error && (
+            <p className="text-xs font-semibold text-[#b91c1c] bg-[#fee2e2] px-3 py-2 rounded-lg">
+              {error}
+            </p>
+          )}
 
-        <div className="flex justify-end gap-2 pt-1">
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-2 text-sm font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
-          >
-            Cancelar
-          </button>
-          <button
-            type="submit"
-            disabled={submitting}
-            className="px-4 py-2 text-sm font-semibold text-white bg-[#1d4ed8] rounded-lg hover:bg-[#1e40af] transition-colors cursor-pointer disabled:opacity-60"
-          >
-            {submitting ? 'Verificando...' : 'Entrar'}
-          </button>
-        </div>
-      </form>
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 text-sm font-semibold text-slate-700 bg-white border border-slate-300 rounded-lg hover:bg-slate-50 transition-colors cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={submitting || cloudSyncing}
+              className="px-4 py-2 text-sm font-semibold text-slate-800 bg-slate-100 border border-slate-300 rounded-lg hover:bg-slate-200 transition-colors cursor-pointer disabled:opacity-60"
+            >
+              {submitting ? 'Verificando...' : 'Entrar'}
+            </button>
+          </div>
+        </form>
+      </div>
     </ModalShell>
   );
 }
