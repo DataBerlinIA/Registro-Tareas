@@ -14,6 +14,7 @@ import {
   Save,
   Search,
   Settings,
+  X,
 } from 'lucide-react';
 import {
   LoginModal,
@@ -103,6 +104,7 @@ export default function App() {
 
   // Refs for spreadsheet scroll & debounced cell writes
   const sheetContainerRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const pendingGradeTimersRef = useRef<Map<string, number>>(new Map());
   const pendingGradeOpsRef = useRef<Map<string, { taskId: string; studentId: number; value: number | null }>>(
     new Map()
@@ -1004,14 +1006,55 @@ export default function App() {
           <div className="relative flex-1 sm:flex-initial min-w-[140px] sm:min-w-[215px]">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
+              ref={searchInputRef}
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  const el = sheetContainerRef.current;
+                  if (!el) return;
+                  el.scrollLeft = el.scrollWidth;
+                  if (visibleStudents.length > 0 && trimesterTasks.length > 0) {
+                    const lastColIdx = trimesterTasks.length - 1;
+                    const target = el.querySelector<HTMLElement>(
+                      `[data-excel-row="0"][data-excel-col="${lastColIdx}"]`
+                    );
+                    if (target) {
+                      target.focus({ preventScroll: true });
+                      if (target instanceof HTMLInputElement) {
+                        target.select();
+                      }
+                      el.scrollLeft = el.scrollWidth;
+                    }
+                  }
+                } else if (e.key === 'Escape' && searchQuery) {
+                  e.preventDefault();
+                  setSearchQuery('');
+                }
+              }}
               placeholder="Buscar alumno (# de lista o nombre)..."
               autoComplete="off"
               aria-label="Buscar alumno"
-              className="w-full pl-8 pr-2.5 py-1 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#1d4ed8] focus:ring-2 focus:ring-blue-100"
+              className={`w-full pl-8 ${
+                searchQuery ? 'pr-7' : 'pr-2.5'
+              } py-1 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#1d4ed8] focus:ring-2 focus:ring-blue-100`}
             />
+            {searchQuery && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSearchQuery('');
+                  searchInputRef.current?.focus();
+                }}
+                title="Borrar búsqueda"
+                aria-label="Borrar búsqueda"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           <select
