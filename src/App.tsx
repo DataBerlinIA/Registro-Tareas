@@ -326,13 +326,18 @@ export default function App() {
   }, [students]);
 
   const visibleStudents = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
+    const normalizeText = (s: string) =>
+      s
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .toLowerCase();
+    const q = normalizeText(searchQuery.trim());
     if (!q) return sortedStudents;
     return sortedStudents.filter(
       (st) =>
         String(st.listNumber) === q ||
         `#${st.listNumber}` === q ||
-        st.name.toLowerCase().includes(q)
+        normalizeText(st.name).includes(q)
     );
   }, [sortedStudents, searchQuery]);
 
@@ -372,6 +377,14 @@ export default function App() {
     const el = sheetContainerRef.current;
     if (!el) return;
     el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' });
+  }, []);
+
+  const handleFinishSearchGrade = useCallback(() => {
+    setSearchQuery('');
+    searchInputRef.current?.focus();
+    window.requestAnimationFrame(() => {
+      searchInputRef.current?.focus();
+    });
   }, []);
 
   const connectGoogleForCloud = useCallback(async (): Promise<boolean> => {
@@ -1234,6 +1247,7 @@ export default function App() {
         }}
         onCommitGrade={handleCommitGrade}
         onInvalidGrade={(msg) => showToast(msg)}
+        onFinishSearchGrade={handleFinishSearchGrade}
       />
 
       {/* Footer Legend */}

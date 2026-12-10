@@ -28,12 +28,14 @@ interface GradeCellProps {
   isRowHovered: boolean;
   isColHighlighted: boolean;
   isExactHover: boolean;
+  isSearchActive: boolean;
   onCommit: (taskId: string, studentId: number, value: number | null) => void;
   onInvalid: (message: string) => void;
   onCellFocus: (rowIdx: number, colIdx: number) => void;
   onCellBlur: (rowIdx: number, colIdx: number) => void;
   onCellHover: (rowIdx: number, colIdx: number) => void;
   onNavigateCell: (nextRow: number, nextCol: number, axis: 'vertical' | 'horizontal') => void;
+  onFinishSearchGrade?: () => void;
 }
 
 const GradeCellInput = React.memo(function GradeCellInput({
@@ -51,12 +53,14 @@ const GradeCellInput = React.memo(function GradeCellInput({
   isRowHovered,
   isColHighlighted,
   isExactHover,
+  isSearchActive,
   onCommit,
   onInvalid,
   onCellFocus,
   onCellBlur,
   onCellHover,
   onNavigateCell,
+  onFinishSearchGrade,
 }: GradeCellProps) {
   const [draft, setDraft] = useState<string>(value === undefined ? '' : String(value));
   const [isFocused, setIsFocused] = useState(false);
@@ -124,7 +128,16 @@ const GradeCellInput = React.memo(function GradeCellInput({
     const isAllSelected =
       input.selectionStart === 0 && input.selectionEnd === input.value.length;
 
-    if (e.key === 'ArrowDown' || (e.key === 'Enter' && !e.shiftKey)) {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      const ok = commitValue(draft);
+      if (ok && isSearchActive && onFinishSearchGrade) {
+        onFinishSearchGrade();
+        return;
+      }
+      nextRow = rowIdx + 1;
+      axis = 'vertical';
+    } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       commitValue(draft);
       nextRow = rowIdx + 1;
@@ -249,6 +262,7 @@ interface SpreadsheetTableProps {
   onOpenNewTask: () => void;
   onCommitGrade: (taskId: string, studentId: number, value: number | null) => void;
   onInvalidGrade: (message: string) => void;
+  onFinishSearchGrade?: () => void;
 }
 
 export function SpreadsheetTable({
@@ -266,6 +280,7 @@ export function SpreadsheetTable({
   onOpenNewTask,
   onCommitGrade,
   onInvalidGrade,
+  onFinishSearchGrade,
 }: SpreadsheetTableProps) {
   const [isMobile, setIsMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
@@ -750,12 +765,14 @@ export function SpreadsheetTable({
                             isRowHovered={isRowHovered}
                             isColHighlighted={isColHighlighted}
                             isExactHover={isExactHover}
+                            isSearchActive={searchQuery.trim().length > 0}
                             onCommit={onCommitGrade}
                             onInvalid={onInvalidGrade}
                             onCellFocus={handleCellFocus}
                             onCellBlur={handleCellBlur}
                             onCellHover={handleCellHover}
                             onNavigateCell={handleNavigateCell}
+                            onFinishSearchGrade={onFinishSearchGrade}
                           />
                         );
                       }
