@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Plus, User } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Plus } from 'lucide-react';
 import type { GradingMode, Student, TaskItem } from '../types';
 import {
   calcStudentSummary,
@@ -63,34 +63,44 @@ const GradeCellInput = React.memo(function GradeCellInput({
   onFinishSearchGrade,
 }: GradeCellProps) {
   const [draft, setDraft] = useState<string>(value === undefined ? '' : String(value));
+  const draftRef = useRef<string>(value === undefined ? '' : String(value));
+  const initialValueRef = useRef<number | undefined>(value);
+  const escapedRef = useRef<boolean>(false);
   const [isFocused, setIsFocused] = useState(false);
+
+  const updateDraft = (next: string) => {
+    draftRef.current = next;
+    setDraft(next);
+  };
 
   useEffect(() => {
     if (!isFocused) {
-      setDraft(value === undefined ? '' : String(value));
+      const synced = value === undefined ? '' : String(value);
+      draftRef.current = synced;
+      setDraft(synced);
     }
   }, [value, isFocused]);
 
   const commitValue = (raw: string) => {
     const trimmed = raw.replace(',', '.').trim();
     if (trimmed === '') {
+      updateDraft('');
       if (value !== undefined) {
         onCommit(taskId, studentId, null);
       }
-      setDraft('');
       return true;
     }
 
     const num = Number(trimmed);
     if (Number.isNaN(num) || num < 0 || num > 10) {
       onInvalid('Solo se permiten números del 0 al 10.');
-      setDraft(value === undefined ? '' : String(value));
+      updateDraft(value === undefined ? '' : String(value));
       return false;
     }
 
     // Round to nearest 0.5 step within 0-10
     const clean = Math.round(num * 2) / 2;
-    setDraft(String(clean));
+    updateDraft(String(clean));
     if (clean !== value) {
       onCommit(taskId, studentId, clean);
     }
@@ -102,7 +112,7 @@ const GradeCellInput = React.memo(function GradeCellInput({
     if (normalized !== '' && !/^\d{0,2}(\.\d?)?$/.test(normalized)) {
       return;
     }
-    setDraft(normalized);
+    updateDraft(normalized);
 
     const trimmed = normalized.trim();
     if (trimmed === '') {
@@ -130,7 +140,7 @@ const GradeCellInput = React.memo(function GradeCellInput({
 
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      const ok = commitValue(draft);
+      const ok = commitValue(draftRef.current);
       if (ok && isSearchActive && onFinishSearchGrade) {
         onFinishSearchGrade();
         return;
@@ -139,17 +149,17 @@ const GradeCellInput = React.memo(function GradeCellInput({
       axis = 'vertical';
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
-      commitValue(draft);
+      commitValue(draftRef.current);
       nextRow = rowIdx + 1;
       axis = 'vertical';
     } else if (e.key === 'ArrowUp' || (e.key === 'Enter' && e.shiftKey)) {
       e.preventDefault();
-      commitValue(draft);
+      commitValue(draftRef.current);
       nextRow = rowIdx - 1;
       axis = 'vertical';
     } else if (e.key === 'Tab') {
       e.preventDefault();
-      commitValue(draft);
+      commitValue(draftRef.current);
       nextCol = e.shiftKey ? colIdx - 1 : colIdx + 1;
       axis = 'horizontal';
     } else if (e.key === 'ArrowRight') {
@@ -159,7 +169,7 @@ const GradeCellInput = React.memo(function GradeCellInput({
         input.selectionEnd === input.value.length;
       if (!atEnd) return;
       e.preventDefault();
-      commitValue(draft);
+      commitValue(draftRef.current);
       nextCol = colIdx + 1;
       axis = 'horizontal';
     } else if (e.key === 'ArrowLeft') {
@@ -169,11 +179,17 @@ const GradeCellInput = React.memo(function GradeCellInput({
         input.selectionStart === 0;
       if (!atStart) return;
       e.preventDefault();
-      commitValue(draft);
+      commitValue(draftRef.current);
       nextCol = colIdx - 1;
       axis = 'horizontal';
     } else if (e.key === 'Escape') {
-      setDraft(value === undefined ? '' : String(value));
+      e.preventDefault();
+      escapedRef.current = true;
+      const orig = initialValueRef.current;
+      updateDraft(orig === undefined ? '' : String(orig));
+      if (orig !== value) {
+        onCommit(taskId, studentId, orig === undefined ? null : orig);
+      }
       input.blur();
       return;
     } else {
@@ -225,6 +241,8 @@ const GradeCellInput = React.memo(function GradeCellInput({
         autoComplete="off"
         value={draft}
         onFocus={(e) => {
+          escapedRef.current = false;
+          initialValueRef.current = value;
           setIsFocused(true);
           onCellFocus(rowIdx, colIdx);
           e.currentTarget.select();
@@ -232,7 +250,11 @@ const GradeCellInput = React.memo(function GradeCellInput({
         onBlur={() => {
           setIsFocused(false);
           onCellBlur(rowIdx, colIdx);
-          commitValue(draft);
+          if (escapedRef.current) {
+            escapedRef.current = false;
+            return;
+          }
+          commitValue(draftRef.current);
         }}
         onChange={handleChange}
         onKeyDown={handleKeyDown}
@@ -489,14 +511,7 @@ export function SpreadsheetTable({
               </div>
             )}
           </>
-        ) : (
-          <div className="flex items-center gap-1.5 min-w-0 truncate">
-            <User className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <span className="truncate">
-              Pasa el cursor o selecciona una celda para ver aquí el alumno y la tarea activa.
-            </span>
-          </div>
-        )}
+        ) : null}
       </div>
 
       <main

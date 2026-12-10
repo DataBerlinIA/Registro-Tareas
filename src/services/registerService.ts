@@ -31,6 +31,8 @@ import {
   OperationType,
 } from '../firebase';
 import type {
+  DuolingoEntry,
+  DuolingoRecordsMap,
   GradingMode,
   PublicSettings,
   Student,
@@ -48,6 +50,7 @@ export interface LocalCacheState {
   settings: PublicSettings;
   students: Student[];
   tasks: TaskItem[];
+  duolingo: DuolingoRecordsMap;
 }
 
 export function sanitizeId(raw: string, fallbackPrefix: string): string {
@@ -107,6 +110,49 @@ export function sanitizeTaskPayload(task: TaskItem) {
   };
 }
 
+export function sanitizeDuolingoEntry(raw: Partial<DuolingoEntry> | null | undefined): DuolingoEntry {
+  const clampXp = (val: unknown): number => {
+    const n = Math.round(Number(val));
+    if (Number.isNaN(n) || n < 0) return 0;
+    return Math.min(999999, n);
+  };
+  const clampBooks = (val: unknown): number => {
+    const n = Math.round(Number(val));
+    if (Number.isNaN(n) || n < 0) return 0;
+    return Math.min(999, n);
+  };
+  return {
+    english: clampXp(raw?.english),
+    math: clampXp(raw?.math),
+    music: clampXp(raw?.music),
+    chess: clampXp(raw?.chess),
+    manga: typeof raw?.manga === 'string' ? raw.manga.trim().slice(0, 80) : '',
+    mangaCount: clampBooks(raw?.mangaCount),
+  };
+}
+
+export function sanitizeDuolingoRecords(input: unknown): DuolingoRecordsMap {
+  if (!input || typeof input !== 'object') return {};
+  const clean: DuolingoRecordsMap = {};
+  const entries = Object.entries(input as Record<string, unknown>).slice(0, 200);
+  for (const [k, v] of entries) {
+    if (!v || typeof v !== 'object') continue;
+    const key = String(k).slice(0, 32);
+    const entry = sanitizeDuolingoEntry(v as Partial<DuolingoEntry>);
+    if (
+      entry.english > 0 ||
+      entry.math > 0 ||
+      entry.music > 0 ||
+      entry.chess > 0 ||
+      entry.mangaCount > 0 ||
+      entry.manga.length > 0
+    ) {
+      clean[key] = entry;
+    }
+  }
+  return clean;
+}
+
 export function loadLocalCache(): LocalCacheState {
   try {
     const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
@@ -121,6 +167,7 @@ export function loadLocalCache(): LocalCacheState {
           settings: sanitizeSettings(parsed.settings || {}),
           students: parsed.students,
           tasks: Array.isArray(parsed.tasks) ? parsed.tasks : [],
+          duolingo: sanitizeDuolingoRecords(parsed.duolingo),
         };
       }
     }
@@ -131,6 +178,7 @@ export function loadLocalCache(): LocalCacheState {
     settings: { ...DEFAULT_SETTINGS },
     students: INITIAL_STUDENTS.map((s) => ({ ...s })),
     tasks: INITIAL_TASKS.map((t) => ({ ...t, grades: { ...t.grades } })),
+    duolingo: {},
   };
 }
 
@@ -240,6 +288,7 @@ export function subscribeToClassroom(callbacks: {
   onSettings: (settings: PublicSettings | null) => void;
   onStudents: (students: Student[]) => void;
   onTasks: (tasks: TaskItem[]) => void;
+  onDuolingo?: (duolingo: DuolingoRecordsMap) => void;
   onError: (err: unknown) => void;
 }): RealtimeSubscriptions {
   const unsubs: Unsubscribe[] = [];
@@ -323,6 +372,26 @@ export function subscribeToClassroom(callbacks: {
       }
     )
   );
+
+  if (callbacks.onDuolingo) {
+    const onDuolingoCb = callbacks.onDuolingo;
+    const duolingoRef = doc(db, 'duolingo', 'classroom');
+    unsubs.push(
+      onSnapshot(
+        duolingoRef,
+        (snap) => {
+          if (snap.exists()) {
+            onDuolingoCb(sanitizeDuolingoRecords(snap.data()?.entries));
+          } else {
+            onDuolingoCb({});
+          }
+        },
+        (error) => {
+          callbacks.onError(error);
+        }
+      )
+    );
+  }
 
   return {
     unsubscribe: () => {
@@ -620,10 +689,25 @@ export async function clearRosterInCloud(
   }
 }
 
+export async function saveDuolingoToCloud(entries: DuolingoRecordsMap): Promise<void> {
+  const isAdmin = await checkCurrentUserIsAdmin();
+  if (!isAdmin) return;
+  const clean = sanitizeDuolingoRecords(entries);
+  try {
+    await setDoc(doc(db, 'duolingo', 'classroom'), {
+      entries: clean,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, 'duolingo/classroom');
+  }
+}
+
 export async function syncFullStateToCloud(
   settings: PublicSettings,
   students: Student[],
-  tasks: TaskItem[]
+  tasks: TaskItem[],
+  duolingo?: DuolingoRecordsMap
 ): Promise<void> {
   const isAdmin = await checkCurrentUserIsAdmin();
   if (!isAdmin) return;
@@ -729,6 +813,18 @@ export async function syncFullStateToCloud(
     }
 
     await commitInChunks(ops);
+
+    if (duolingo !== undefined) {
+      try {
+        const cleanDuolingo = sanitizeDuolingoRecords(duolingo);
+        await setDoc(doc(db, 'duolingo', 'classroom'), {
+          entries: cleanDuolingo,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (duolingoErr) {
+        console.warn('Duolingo cloud sync skipped:', duolingoErr);
+      }
+    }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, 'syncFullStateToCloud');
   }

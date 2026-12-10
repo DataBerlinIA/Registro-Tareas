@@ -202,6 +202,23 @@
         }
       },
       "required": ["email", "role", "createdAt"]
+    },
+    "DuolingoClassroom": {
+      "title": "DuolingoClassroom",
+      "description": "Mapa de puntos de experiencia Duolingo (Inglés, Matemáticas, Música, Ajedrez) y conteo/lectura de mangas por alumno.",
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "object",
+          "description": "Mapa { [studentId]: { english, math, music, chess, manga, mangaCount } }"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Última actualización en servidor"
+        }
+      },
+      "required": ["entries", "updatedAt"]
     }
   },
   "firestore": {
@@ -220,6 +237,10 @@
     "/tasks/{taskId}": {
       "schema": { "$ref": "#/entities/Task" },
       "description": "Columnas de tareas por trimestre y mapa de calificaciones."
+    },
+    "/duolingo/classroom": {
+      "schema": { "$ref": "#/entities/DuolingoClassroom" },
+      "description": "Documento único con los puntajes de Duolingo XP y lectura de mangas del grupo."
     },
     "/admins/{adminUid}": {
       "schema": { "$ref": "#/entities/AdminUser" },

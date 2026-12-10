@@ -45,6 +45,17 @@ export interface StudentSummary {
   maxPts: number;
 }
 
+export interface DuolingoEntry {
+  english: number;
+  math: number;
+  music: number;
+  chess: number;
+  manga: string;
+  mangaCount: number;
+}
+
+export type DuolingoRecordsMap = Record<string, DuolingoEntry>;
+
 export interface BackupPayload {
   settings: PublicSettings;
   students: Array<{ id: number; listNumber: number; name: string }>;
@@ -58,4 +69,5 @@ export interface BackupPayload {
     description: string;
   }>;
   records: Record<string, Record<string, number>>;
+  duolingo?: DuolingoRecordsMap;
 }

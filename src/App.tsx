@@ -14,8 +14,10 @@ import {
   Save,
   Search,
   Settings,
+  Trophy,
   X,
 } from 'lucide-react';
+import { DuolingoModal } from './components/DuolingoModal';
 import {
   LoginModal,
   SettingsModal,
@@ -44,10 +46,13 @@ import {
   getLocalPinHash,
   loadLocalCache,
   readCloudPinHash,
+  sanitizeDuolingoEntry,
+  sanitizeDuolingoRecords,
   sanitizeId,
   sanitizeSettings,
   saveCellGradeToCloud,
   saveCloudPinHash,
+  saveDuolingoToCloud,
   saveLocalCache,
   saveSettingsToCloud,
   setLocalPinHash,
@@ -57,6 +62,8 @@ import {
 } from './services/registerService';
 import type {
   BackupPayload,
+  DuolingoEntry,
+  DuolingoRecordsMap,
   PublicSettings,
   Student,
   Subject,
@@ -79,6 +86,7 @@ export default function App() {
   );
   const [students, setStudents] = useState<Student[]>(initialCache.students);
   const [tasks, setTasks] = useState<TaskItem[]>(initialCache.tasks);
+  const [duolingoRecords, setDuolingoRecords] = useState<DuolingoRecordsMap>(initialCache.duolingo);
 
   const [cloudInitialized, setCloudInitialized] = useState<boolean>(false);
   const [cloudUserEmail, setCloudUserEmail] = useState<string | null>(null);
@@ -97,6 +105,7 @@ export default function App() {
   const [taskEditOpen, setTaskEditOpen] = useState(false);
   const [editingTask, setEditingTask] = useState<TaskItem | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [duolingoOpen, setDuolingoOpen] = useState(false);
 
   // Toast
   const [toastMessage, setToastMessage] = useState<string>('');
@@ -112,6 +121,9 @@ export default function App() {
   const inFlightGradeOpsRef = useRef<Map<string, { taskId: string; studentId: number; value: number | null }>>(
     new Map()
   );
+  const duolingoSaveTimerRef = useRef<number | null>(null);
+  const duolingoPendingRef = useRef<DuolingoRecordsMap | null>(null);
+  const duolingoInFlightRef = useRef<boolean>(false);
   const creatingTasksRef = useRef<Map<string, Promise<void>>>(new Map());
   const userPickedTrimesterRef = useRef<boolean>(false);
   const cloudInitializedRef = useRef<boolean>(false);
@@ -119,7 +131,7 @@ export default function App() {
   const tasksSnapshotReceivedRef = useRef<boolean>(false);
   const cloudStudentsRef = useRef<Student[]>([]);
   const cloudTasksRef = useRef<TaskItem[]>([]);
-  const latestStateRef = useRef({ settings, students, tasks });
+  const latestStateRef = useRef({ settings, students, tasks, duolingo: duolingoRecords });
 
   const getNextSafeStudentId = useCallback((curStudents: Student[], curTasks: TaskItem[]): number => {
     let maxId = 0;
@@ -150,9 +162,17 @@ export default function App() {
     }
   }, []);
 
+  const cancelPendingDuolingoWrite = useCallback(() => {
+    if (duolingoSaveTimerRef.current !== null) {
+      window.clearTimeout(duolingoSaveTimerRef.current);
+      duolingoSaveTimerRef.current = null;
+    }
+    duolingoPendingRef.current = null;
+  }, []);
+
   useEffect(() => {
-    latestStateRef.current = { settings, students, tasks };
-  }, [settings, students, tasks]);
+    latestStateRef.current = { settings, students, tasks, duolingo: duolingoRecords };
+  }, [settings, students, tasks, duolingoRecords]);
 
   useEffect(() => {
     cloudInitializedRef.current = cloudInitialized;
@@ -170,10 +190,18 @@ export default function App() {
     }, 4000);
   }, []);
 
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+    };
+  }, []);
+
   // Mirror state locally whenever it changes
   useEffect(() => {
-    saveLocalCache({ settings, students, tasks });
-  }, [settings, students, tasks]);
+    saveLocalCache({ settings, students, tasks, duolingo: duolingoRecords });
+  }, [settings, students, tasks, duolingoRecords]);
 
   // Listen to Firebase Auth state
   useEffect(() => {
@@ -263,6 +291,14 @@ export default function App() {
           applyRemoteTasksWithPending(remoteTasks);
         }
       },
+      onDuolingo: (remoteDuolingo) => {
+        if (duolingoPendingRef.current !== null || duolingoInFlightRef.current) {
+          return;
+        }
+        if (cloudInitializedRef.current || Object.keys(remoteDuolingo).length > 0) {
+          setDuolingoRecords(remoteDuolingo);
+        }
+      },
       onError: (err) => {
         console.warn('Firestore subscription notice:', err);
       },
@@ -312,6 +348,26 @@ export default function App() {
         }
       })
     );
+  }, [ensureCloudReadyForWrite]);
+
+  const flushPendingDuolingoWrite = useCallback(async () => {
+    const pending = duolingoPendingRef.current;
+    if (duolingoSaveTimerRef.current !== null) {
+      window.clearTimeout(duolingoSaveTimerRef.current);
+      duolingoSaveTimerRef.current = null;
+    }
+    duolingoPendingRef.current = null;
+    if (!pending) return;
+
+    const ready = await ensureCloudReadyForWrite();
+    if (!ready) return;
+
+    duolingoInFlightRef.current = true;
+    try {
+      await saveDuolingoToCloud(pending);
+    } finally {
+      duolingoInFlightRef.current = false;
+    }
   }, [ensureCloudReadyForWrite]);
 
   // Derived data for active trimester
@@ -397,13 +453,19 @@ export default function App() {
       const authorized = await checkCurrentUserIsAdmin();
       setCloudAuthorized(authorized);
       if (authorized) {
-        const { settings: s, students: st, tasks: tk } = latestStateRef.current;
+        const { settings: s, students: st, tasks: tk, duolingo: dl } = latestStateRef.current;
         const { ready, freshlySeeded } = await bootstrapCloudIfEmpty(s, st, tk);
         if (ready) {
           setCloudInitialized(true);
           cloudInitializedRef.current = true;
           if (!freshlySeeded) {
-            await syncFullStateToCloud(s, st, tk);
+            await syncFullStateToCloud(s, st, tk, dl);
+          } else if (Object.keys(dl).length > 0) {
+            try {
+              await saveDuolingoToCloud(dl);
+            } catch {
+              // Non-fatal if Firestore rules haven't added duolingo/classroom yet
+            }
           }
           setLastSavedTime(formatTimeHMS());
           setCloudSyncError(null);
@@ -479,7 +541,7 @@ export default function App() {
         }
       }
 
-      showToast('Modo Maestro activado. Haz clic en "Publicar en nube" para conectar Google.');
+      showToast('Modo Maestro activado. Haz clic en "Nube" para conectar Google.');
       return true;
     },
     [ensureCloudReadyForWrite, showToast]
@@ -507,18 +569,18 @@ export default function App() {
 
   const handleCommitGrade = useCallback(
     (taskId: string, studentId: number, value: number | null) => {
-      setTasks((prev) =>
-        prev.map((t) => {
-          if (t.id !== taskId) return t;
-          const nextGrades = { ...t.grades };
-          if (value === null) {
-            delete nextGrades[String(studentId)];
-          } else {
-            nextGrades[String(studentId)] = value;
-          }
-          return { ...t, grades: nextGrades };
-        })
-      );
+      const nextTasks = latestStateRef.current.tasks.map((t) => {
+        if (t.id !== taskId) return t;
+        const nextGrades = { ...t.grades };
+        if (value === null) {
+          delete nextGrades[String(studentId)];
+        } else {
+          nextGrades[String(studentId)] = value;
+        }
+        return { ...t, grades: nextGrades };
+      });
+      latestStateRef.current = { ...latestStateRef.current, tasks: nextTasks };
+      setTasks(nextTasks);
       setLastSavedTime(formatTimeHMS());
 
       const opKey = `${taskId}__${studentId}`;
@@ -554,9 +616,71 @@ export default function App() {
     [ensureCloudReadyForWrite, showToast]
   );
 
+  const handleUpdateDuolingoEntry = useCallback(
+    (studentId: number, patch: Partial<DuolingoEntry>) => {
+      if (!isAdmin) return;
+      const key = String(studentId);
+      const currentMap = latestStateRef.current.duolingo;
+      const prevEntry = currentMap[key] || {
+        english: 0,
+        math: 0,
+        music: 0,
+        chess: 0,
+        manga: '',
+        mangaCount: 0,
+      };
+      const merged = sanitizeDuolingoEntry({ ...prevEntry, ...patch });
+      const nextMap: DuolingoRecordsMap = { ...currentMap };
+      if (
+        merged.english === 0 &&
+        merged.math === 0 &&
+        merged.music === 0 &&
+        merged.chess === 0 &&
+        merged.mangaCount === 0 &&
+        merged.manga.length === 0
+      ) {
+        delete nextMap[key];
+      } else {
+        nextMap[key] = merged;
+      }
+
+      latestStateRef.current = { ...latestStateRef.current, duolingo: nextMap };
+      setDuolingoRecords(nextMap);
+      setLastSavedTime(formatTimeHMS());
+
+      duolingoPendingRef.current = nextMap;
+      if (duolingoSaveTimerRef.current !== null) {
+        window.clearTimeout(duolingoSaveTimerRef.current);
+      }
+      duolingoSaveTimerRef.current = window.setTimeout(async () => {
+        const snapshotToSave = duolingoPendingRef.current;
+        duolingoPendingRef.current = null;
+        duolingoSaveTimerRef.current = null;
+        if (!snapshotToSave) return;
+
+        duolingoInFlightRef.current = true;
+        try {
+          if (await ensureCloudReadyForWrite()) {
+            await saveDuolingoToCloud(snapshotToSave);
+            setLastSavedTime(formatTimeHMS());
+          }
+        } catch {
+          showToast('Puntos Duolingo guardados localmente (revisa conexión o reglas de la nube).');
+        } finally {
+          duolingoInFlightRef.current = false;
+        }
+      }, 500);
+    },
+    [ensureCloudReadyForWrite, isAdmin, showToast]
+  );
+
   const handleManualSave = useCallback(async () => {
-    if (document.activeElement instanceof HTMLInputElement) {
+    if (
+      document.activeElement instanceof HTMLInputElement ||
+      document.activeElement instanceof HTMLTextAreaElement
+    ) {
       document.activeElement.blur();
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 0));
     }
     setCloudSyncing(true);
     try {
@@ -565,9 +689,10 @@ export default function App() {
       if (authorized) {
         // Cancel individual debounced cell timers because syncFullStateToCloud writes the complete latest state atomically
         cancelPendingGradeWrites();
+        cancelPendingDuolingoWrite();
         await Promise.allSettled(Array.from(creatingTasksRef.current.values()));
-        const { settings: s, students: st, tasks: tk } = latestStateRef.current;
-        await syncFullStateToCloud(s, st, tk);
+        const { settings: s, students: st, tasks: tk, duolingo: dl } = latestStateRef.current;
+        await syncFullStateToCloud(s, st, tk, dl);
         setCloudInitialized(true);
         cloudInitializedRef.current = true;
         setCloudSyncError(null);
@@ -575,7 +700,7 @@ export default function App() {
         showToast('✓ Todos los cambios han sido guardados en la nube.');
       } else {
         setLastSavedTime(formatTimeHMS());
-        showToast('✓ Guardado localmente. Pulsa "Publicar en nube" para conectar Google.');
+        showToast('✓ Guardado localmente. Pulsa "Nube" para conectar Google.');
       }
     } catch (err) {
       setLastSavedTime(formatTimeHMS());
@@ -585,7 +710,7 @@ export default function App() {
     } finally {
       setCloudSyncing(false);
     }
-  }, [cancelPendingGradeWrites, showToast]);
+  }, [cancelPendingDuolingoWrite, cancelPendingGradeWrites, showToast]);
 
   const handleSaveTaskModal = useCallback(
     async (payload: {
@@ -785,6 +910,18 @@ export default function App() {
     async (student: Student) => {
       if (!isAdmin) return;
       cancelPendingGradeWrites({ studentId: student.id });
+      const studentKey = String(student.id);
+      const hadDuolingo = Object.prototype.hasOwnProperty.call(
+        latestStateRef.current.duolingo,
+        studentKey
+      );
+      let nextDuolingo = latestStateRef.current.duolingo;
+      if (hadDuolingo) {
+        nextDuolingo = { ...latestStateRef.current.duolingo };
+        delete nextDuolingo[studentKey];
+        latestStateRef.current = { ...latestStateRef.current, duolingo: nextDuolingo };
+        setDuolingoRecords(nextDuolingo);
+      }
       setSettings((prev) => ({ ...prev, initialized: true }));
       setStudents((prev) => prev.filter((s) => s.docId !== student.docId));
       setLastSavedTime(formatTimeHMS());
@@ -792,6 +929,13 @@ export default function App() {
       try {
         if (await ensureCloudReadyForWrite()) {
           await deleteStudentInCloud(student.docId);
+          if (hadDuolingo) {
+            try {
+              await saveDuolingoToCloud(nextDuolingo);
+            } catch {
+              // Non-fatal if duolingo rules aren't configured yet
+            }
+          }
         }
       } catch {
         showToast('Alumno eliminado localmente (revisa conexión a la nube).');
@@ -804,6 +948,7 @@ export default function App() {
     async (alsoClearTasks: boolean) => {
       if (!isAdmin) return;
       cancelPendingGradeWrites();
+      cancelPendingDuolingoWrite();
 
       const studentDocIds = students.map((s) => s.docId);
       const taskIdsToDelete = alsoClearTasks ? tasks.map((t) => t.id) : [];
@@ -815,6 +960,7 @@ export default function App() {
       setSettings(nextSettings);
       setStudents([]);
       setTasks(clearedTasks);
+      setDuolingoRecords({});
       setLastSavedTime(formatTimeHMS());
       showToast(
         alsoClearTasks
@@ -837,8 +983,13 @@ export default function App() {
               new Set([...taskIdsToDelete, ...cloudTasksRef.current.map((t) => t.id)])
             );
             await clearRosterInCloud(remoteStudentIds, remoteTaskIds);
+            try {
+              await saveDuolingoToCloud({});
+            } catch {
+              // Ignore if duolingo rules aren't configured yet
+            }
           } else {
-            await syncFullStateToCloud(nextSettings, [], clearedTasks);
+            await syncFullStateToCloud(nextSettings, [], clearedTasks, {});
             setCloudInitialized(true);
             cloudInitializedRef.current = true;
           }
@@ -849,7 +1000,7 @@ export default function App() {
         showToast(msg);
       }
     },
-    [cancelPendingGradeWrites, isAdmin, settings, showToast, students, tasks]
+    [cancelPendingDuolingoWrite, cancelPendingGradeWrites, isAdmin, settings, showToast, students, tasks]
   );
 
   const handleExportJson = useCallback(() => {
@@ -870,6 +1021,7 @@ export default function App() {
         description: t.description,
       })),
       records,
+      duolingo: duolingoRecords,
     };
     const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -881,7 +1033,7 @@ export default function App() {
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     showToast('Respaldo JSON descargado.');
-  }, [settings, showToast, students, tasks]);
+  }, [duolingoRecords, settings, showToast, students, tasks]);
 
   const handleImportJson = useCallback(
     async (file: File): Promise<{ ok: boolean; message: string }> => {
@@ -896,6 +1048,7 @@ export default function App() {
         }
 
         cancelPendingGradeWrites();
+        cancelPendingDuolingoWrite();
 
         const nextSettings = sanitizeSettings({
           ...DEFAULT_SETTINGS,
@@ -907,6 +1060,10 @@ export default function App() {
         const nextStudents: Student[] = parsed.students.slice(0, 200).map((s, idx) => {
           let id = Math.max(1, Math.min(10000, Math.round(Number(s.id) || idx + 1)));
           while (usedStudentIds.has(id) && id < 10000) id += 1;
+          if (usedStudentIds.has(id)) {
+            id = 1;
+            while (usedStudentIds.has(id) && id < 10000) id += 1;
+          }
           usedStudentIds.add(id);
           return {
             docId: `s_${id}`,
@@ -949,16 +1106,37 @@ export default function App() {
           };
         });
 
+        const nextDuolingo = parsed.duolingo
+          ? sanitizeDuolingoRecords(parsed.duolingo)
+          : latestStateRef.current.duolingo;
+
+        latestStateRef.current = {
+          settings: nextSettings,
+          students: nextStudents,
+          tasks: nextTasks,
+          duolingo: nextDuolingo,
+        };
         setSettings(nextSettings);
         setActiveTrimester(nextSettings.activeTrimester);
         setStudents(nextStudents);
         setTasks(nextTasks);
+        setDuolingoRecords(nextDuolingo);
         setLastSavedTime(formatTimeHMS());
 
-        if (await checkCurrentUserIsAdmin()) {
-          await syncFullStateToCloud(nextSettings, nextStudents, nextTasks);
-          setCloudInitialized(true);
-          cloudInitializedRef.current = true;
+        try {
+          if (await checkCurrentUserIsAdmin()) {
+            await syncFullStateToCloud(nextSettings, nextStudents, nextTasks, nextDuolingo);
+            setCloudInitialized(true);
+            cloudInitializedRef.current = true;
+          }
+        } catch (cloudErr) {
+          const msg = formatCloudErrorMessage(cloudErr);
+          setCloudSyncError(msg);
+          showToast('Respaldo restaurado localmente (revisa conexión a la nube).');
+          return {
+            ok: true,
+            message: 'Respaldo restaurado localmente. Pulsa "Guardar" cuando tengas conexión para subirlo a la nube.',
+          };
         }
 
         showToast('Respaldo restaurado correctamente.');
@@ -967,7 +1145,7 @@ export default function App() {
         return { ok: false, message: 'No se pudo leer el archivo JSON.' };
       }
     },
-    [cancelPendingGradeWrites, isAdmin, showToast]
+    [cancelPendingDuolingoWrite, cancelPendingGradeWrites, isAdmin, showToast]
   );
 
   return (
@@ -989,6 +1167,7 @@ export default function App() {
             onClick={() => {
               if (isAdmin) {
                 void flushPendingGradeWrites().catch(() => {});
+                void flushPendingDuolingoWrite().catch(() => {});
                 setIsAdmin(false);
                 showToast('Vista de padres activada.');
               } else {
@@ -1012,135 +1191,149 @@ export default function App() {
         </div>
       </header>
 
-      {/* Toolbar */}
-      <div className="no-print shrink-0 z-30 bg-white border-b border-slate-300 px-2.5 sm:px-4 py-1 flex flex-wrap items-center justify-between gap-1.5">
-        {/* Universal Controls (Parents & Teacher) */}
-        <div className="flex flex-wrap items-center gap-1.5 flex-1 sm:flex-initial">
-          <div className="relative flex-1 sm:flex-initial min-w-[140px] sm:min-w-[215px]">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              ref={searchInputRef}
-              type="text"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  const el = sheetContainerRef.current;
-                  if (!el) return;
-                  el.scrollLeft = el.scrollWidth;
-                  if (visibleStudents.length > 0 && trimesterTasks.length > 0) {
-                    const lastColIdx = trimesterTasks.length - 1;
-                    const target = el.querySelector<HTMLElement>(
-                      `[data-excel-row="0"][data-excel-col="${lastColIdx}"]`
-                    );
-                    if (target) {
-                      target.focus({ preventScroll: true });
-                      if (target instanceof HTMLInputElement) {
-                        target.select();
-                      }
-                      el.scrollLeft = el.scrollWidth;
+      {/* Toolbar (Single-Line Layout) */}
+      <div className="no-print shrink-0 z-30 bg-white border-b border-slate-300 px-2 sm:px-3 py-1.5 flex flex-nowrap items-center gap-1.5 overflow-x-auto">
+        <div className="relative shrink-0 w-[135px] sm:w-[165px] xl:w-[205px]">
+          <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            ref={searchInputRef}
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') {
+                e.preventDefault();
+                const el = sheetContainerRef.current;
+                if (!el) return;
+                el.scrollLeft = el.scrollWidth;
+                if (visibleStudents.length > 0 && trimesterTasks.length > 0) {
+                  const lastColIdx = trimesterTasks.length - 1;
+                  const target = el.querySelector<HTMLElement>(
+                    `[data-excel-row="0"][data-excel-col="${lastColIdx}"]`
+                  );
+                  if (target) {
+                    target.focus({ preventScroll: true });
+                    if (target instanceof HTMLInputElement) {
+                      target.select();
                     }
+                    el.scrollLeft = el.scrollWidth;
                   }
-                } else if (e.key === 'Escape' && searchQuery) {
-                  e.preventDefault();
-                  setSearchQuery('');
                 }
+              } else if (e.key === 'Escape' && searchQuery) {
+                e.preventDefault();
+                setSearchQuery('');
+              }
+            }}
+            placeholder="Buscar alumno..."
+            autoComplete="off"
+            aria-label="Buscar alumno"
+            className={`w-full pl-7 ${
+              searchQuery ? 'pr-6' : 'pr-2'
+            } py-1 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#1d4ed8] focus:ring-2 focus:ring-blue-100`}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              onClick={() => {
+                setSearchQuery('');
+                searchInputRef.current?.focus();
               }}
-              placeholder="Buscar alumno (# de lista o nombre)..."
-              autoComplete="off"
-              aria-label="Buscar alumno"
-              className={`w-full pl-8 ${
-                searchQuery ? 'pr-7' : 'pr-2.5'
-              } py-1 text-xs bg-white border border-slate-300 rounded-md focus:outline-none focus:border-[#1d4ed8] focus:ring-2 focus:ring-blue-100`}
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                onClick={() => {
-                  setSearchQuery('');
-                  searchInputRef.current?.focus();
-                }}
-                title="Borrar búsqueda"
-                aria-label="Borrar búsqueda"
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
-
-          <select
-            value={activeTrimester}
-            onChange={(e) => void handleTrimesterChange(e.target.value as Trimester)}
-            aria-label="Seleccionar trimestre"
-            className="px-2 py-1 text-xs font-semibold bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-[#1d4ed8] cursor-pointer"
-          >
-            {TRIMESTERS.map((tri) => (
-              <option key={tri} value={tri}>
-                {tri}
-              </option>
-            ))}
-          </select>
-
-          <button
-            type="button"
-            onClick={scrollToLatestTask}
-            title="Ir a la última columna de tarea"
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
-          >
-            Ir a última tarea
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setCompactView((v) => !v)}
-            title={compactView ? 'Cambiar a filas más amplias' : 'Ver todos los alumnos en pantalla'}
-            className="hidden sm:inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-slate-600 bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer"
-          >
-            {compactView ? (
-              <>
-                <Maximize2 className="w-3 h-3" />
-                Ampliar filas
-              </>
-            ) : (
-              <>
-                <Minimize2 className="w-3 h-3" />
-                Ver los {students.length} en pantalla
-              </>
-            )}
-          </button>
+              title="Borrar búsqueda"
+              aria-label="Borrar búsqueda"
+              className="absolute right-1 top-1/2 -translate-y-1/2 p-0.5 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          )}
         </div>
 
-        {/* Teacher-Only Controls */}
+        <select
+          value={activeTrimester}
+          onChange={(e) => void handleTrimesterChange(e.target.value as Trimester)}
+          aria-label="Seleccionar trimestre"
+          className="shrink-0 px-1.5 py-1 text-xs font-semibold bg-white border border-slate-300 rounded-md text-slate-800 focus:outline-none focus:border-[#1d4ed8] cursor-pointer"
+        >
+          {TRIMESTERS.map((tri) => (
+            <option key={tri} value={tri}>
+              {tri}
+            </option>
+          ))}
+        </select>
+
+        <button
+          type="button"
+          onClick={scrollToLatestTask}
+          title="Ir a la última columna de tarea"
+          className="shrink-0 inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+        >
+          Última tarea
+          <ArrowRight className="w-3 h-3" />
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setCompactView((v) => !v)}
+          title={compactView ? 'Cambiar a filas más amplias' : `Ver los ${students.length} alumnos en pantalla`}
+          className="hidden md:inline-flex shrink-0 items-center gap-1 px-2 py-1 text-xs font-semibold text-slate-600 bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 transition-colors whitespace-nowrap cursor-pointer"
+        >
+          {compactView ? (
+            <>
+              <Maximize2 className="w-3 h-3" />
+              Ampliar filas
+            </>
+          ) : (
+            <>
+              <Minimize2 className="w-3 h-3" />
+              Compactar
+            </>
+          )}
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setDuolingoOpen(true)}
+          title="Pasaporte Duolingo XP y Viernes de Lectura (ranking del grupo)"
+          className="shrink-0 inline-flex items-center gap-1 px-2 py-1 text-xs font-bold text-[#15803d] bg-[#f0fdf4] border border-[#86efac] rounded-md hover:bg-[#dcfce7] transition-colors whitespace-nowrap cursor-pointer"
+        >
+          <Trophy className="w-3.5 h-3.5 text-[#58cc02]" />
+          Duolingo XP
+        </button>
+
+        {/* Teacher-Only Controls (Same Line) */}
         {isAdmin && (
-          <div className="flex flex-wrap items-center gap-1.5">
+          <>
+            <span className="h-4 w-px bg-slate-200 shrink-0 mx-0.5" aria-hidden="true" />
+
             <button
               type="button"
               onClick={() => {
                 setEditingTask(null);
                 setTaskEditOpen(true);
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-white bg-[#1d4ed8] rounded-md hover:bg-[#1e40af] transition-colors whitespace-nowrap cursor-pointer"
+              title="Agregar nueva columna de tarea"
+              className="shrink-0 inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-white bg-[#1d4ed8] rounded-md hover:bg-[#1e40af] transition-colors whitespace-nowrap cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
-              Nueva tarea (columna)
+              Nueva tarea
             </button>
 
             <button
               type="button"
               disabled={cloudSyncing}
               onClick={() => void handleManualSave()}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-[#dcfce7] border border-[#86efac] text-[#166534] rounded-md hover:bg-[#bbf7d0] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+              title={`Guardar cambios (último guardado: ${lastSavedTime})`}
+              className="shrink-0 inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold bg-[#dcfce7] border border-[#86efac] text-[#166534] rounded-md hover:bg-[#bbf7d0] transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
             >
               <Save className="w-3.5 h-3.5" />
               {cloudSyncing ? 'Guardando...' : 'Guardar'}
             </button>
 
-            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[#15803d] font-numeric whitespace-nowrap">
+            <span
+              title={`Guardado a las ${lastSavedTime}`}
+              className="hidden xl:inline-flex shrink-0 items-center gap-1 text-[11px] font-semibold text-[#15803d] font-numeric whitespace-nowrap"
+            >
               <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-              Guardado {lastSavedTime}
+              {lastSavedTime}
             </span>
 
             {!cloudAuthorized && (
@@ -1149,10 +1342,10 @@ export default function App() {
                 disabled={cloudSyncing}
                 onClick={() => void connectGoogleForCloud()}
                 title="Conectar cuenta Google de Maestro para publicar cambios a padres en vivo"
-                className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-[#1e3a8a] bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
+                className="shrink-0 inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-[#1e3a8a] bg-blue-50 border border-blue-200 rounded-md hover:bg-blue-100 transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60"
               >
                 <CloudUpload className="w-3.5 h-3.5" />
-                {cloudSyncing ? 'Conectando...' : 'Publicar en nube'}
+                {cloudSyncing ? 'Conectando...' : 'Nube'}
               </button>
             )}
 
@@ -1168,21 +1361,23 @@ export default function App() {
                 );
                 showToast('Lista exportada para Excel (.csv).');
               }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+              title="Exportar lista a Excel (.csv)"
+              className="shrink-0 inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
             >
               <Download className="w-3.5 h-3.5" />
-              Exportar Excel
+              Excel
             </button>
 
             <button
               type="button"
               onClick={() => setSettingsOpen(true)}
-              className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
+              title="Ajustes del grupo, alumnos y respaldos"
+              className="shrink-0 inline-flex items-center gap-1 px-2 py-1 text-xs font-semibold text-slate-700 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap cursor-pointer"
             >
               <Settings className="w-3.5 h-3.5" />
               Ajustes
             </button>
-          </div>
+          </>
         )}
       </div>
 
@@ -1192,7 +1387,7 @@ export default function App() {
           {isAdmin ? (
             <span>
               Aún no hay columnas de tareas en <strong>{activeTrimester}</strong>. Haz clic en{' '}
-              <strong>Nueva tarea (columna)</strong> para comenzar con la Tarea 1.
+              <strong>Nueva tarea</strong> para comenzar con la Tarea 1.
             </span>
           ) : (
             <span>
@@ -1335,6 +1530,17 @@ export default function App() {
           await connectGoogleForCloud();
         }}
         onDisconnectCloud={handleDisconnectCloud}
+      />
+
+      <DuolingoModal
+        open={duolingoOpen}
+        onClose={() => setDuolingoOpen(false)}
+        settings={settings}
+        students={students}
+        records={duolingoRecords}
+        isAdmin={isAdmin}
+        onUpdateEntry={handleUpdateDuolingoEntry}
+        onExportSuccess={(msg) => showToast(msg)}
       />
 
       {/* Toast Notification */}

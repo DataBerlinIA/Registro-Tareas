@@ -583,7 +583,7 @@ export function SettingsModal({
     if (!cleanName) return;
     await onAddStudent(num, cleanName);
     setStudentName('');
-    setStudentNum(String(num + 1));
+    setStudentNum(String(Math.min(200, num + 1)));
   };
 
   const handleBulkSubmit = async (e: React.FormEvent) => {

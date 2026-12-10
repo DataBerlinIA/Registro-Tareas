@@ -214,6 +214,21 @@ service cloud.firestore {
     }
 
     // ==========================
+    // DUOLINGO XP & VIERNES DE LECTURA (PUBLIC CLASSROOM RANKING - NO PII)
+    // ==========================
+    match /duolingo/classroom {
+      allow get: if true;
+      allow create, update: if isVerifiedUser()
+        && isAdmin()
+        && incoming().keys().hasAll(['entries', 'updatedAt'])
+        && incoming().keys().hasOnly(['entries', 'updatedAt'])
+        && incoming().entries is map
+        && incoming().entries.size() <= 200
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    // ==========================
     // ADMINS (STRICTLY RESTRICTED)
     // ==========================
     match /admins/{adminUid} {
